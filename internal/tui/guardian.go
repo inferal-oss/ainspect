@@ -8,10 +8,10 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/yrashk/ainspect/internal/format"
-	"github.com/yrashk/ainspect/internal/guardian"
-	"github.com/yrashk/ainspect/internal/sys"
-	"github.com/yrashk/ainspect/internal/theme"
+	"github.com/inferal-oss/ainspect/internal/format"
+	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/sys"
+	"github.com/inferal-oss/ainspect/internal/theme"
 )
 
 // levelColor is the guardian's colour for a level: green while calm, then

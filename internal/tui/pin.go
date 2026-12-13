@@ -6,8 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/yrashk/ainspect/internal/control"
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/control"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 // pinKey identifies a process instance pinned from this session (macOS

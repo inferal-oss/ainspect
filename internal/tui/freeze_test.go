@@ -3,7 +3,7 @@ package tui
 import (
 	"testing"
 
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 func keys(gs []*monitor.Group) []string {

@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/yrashk/ainspect/internal/agents"
-	"github.com/yrashk/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/agents"
+	"github.com/inferal-oss/ainspect/internal/proc"
 )
 
 func TestAttributeThroughHiddenEnvironments(t *testing.T) {

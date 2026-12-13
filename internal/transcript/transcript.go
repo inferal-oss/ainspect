@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yrashk/ainspect/internal/tail"
+	"github.com/inferal-oss/ainspect/internal/tail"
 )
 
 // Entry kinds.

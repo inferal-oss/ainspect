@@ -3,7 +3,7 @@ package monitor
 import (
 	"strings"
 
-	"github.com/yrashk/ainspect/internal/format"
+	"github.com/inferal-oss/ainspect/internal/format"
 )
 
 // Args returns the process's arguments, without the executable, flattened

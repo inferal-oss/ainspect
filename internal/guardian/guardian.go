@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yrashk/ainspect/internal/control"
-	"github.com/yrashk/ainspect/internal/format"
-	"github.com/yrashk/ainspect/internal/monitor"
-	"github.com/yrashk/ainspect/internal/sys"
+	"github.com/inferal-oss/ainspect/internal/control"
+	"github.com/inferal-oss/ainspect/internal/format"
+	"github.com/inferal-oss/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/sys"
 )
 
 // Level is how close the machine is to freezing.

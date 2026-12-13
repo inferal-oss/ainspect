@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/yrashk/ainspect/internal/jump"
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/jump"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 func gotoCmd() *cobra.Command {

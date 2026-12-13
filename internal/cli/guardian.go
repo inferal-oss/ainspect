@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/yrashk/ainspect/internal/guardian"
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 func guardianCmd() *cobra.Command {

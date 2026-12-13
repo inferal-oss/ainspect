@@ -11,10 +11,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/yrashk/ainspect/internal/control"
-	"github.com/yrashk/ainspect/internal/guardian"
-	"github.com/yrashk/ainspect/internal/jump"
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/control"
+	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/jump"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 // Options configure the top view.

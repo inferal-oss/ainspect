@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/yrashk/ainspect/internal/control"
-	"github.com/yrashk/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/control"
+	"github.com/inferal-oss/ainspect/internal/proc"
 )
 
 // System is the real Actuator: signals, scheduling policy and desktop

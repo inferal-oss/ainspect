@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yrashk/ainspect/internal/agents"
-	"github.com/yrashk/ainspect/internal/netstat"
-	"github.com/yrashk/ainspect/internal/proc"
-	"github.com/yrashk/ainspect/internal/sys"
-	"github.com/yrashk/ainspect/internal/transcript"
+	"github.com/inferal-oss/ainspect/internal/agents"
+	"github.com/inferal-oss/ainspect/internal/netstat"
+	"github.com/inferal-oss/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/sys"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 // Group kinds.

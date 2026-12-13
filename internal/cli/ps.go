@@ -15,9 +15,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/yrashk/ainspect/internal/format"
-	"github.com/yrashk/ainspect/internal/monitor"
-	"github.com/yrashk/ainspect/internal/theme"
+	"github.com/inferal-oss/ainspect/internal/format"
+	"github.com/inferal-oss/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/theme"
 )
 
 func psCmd() *cobra.Command {

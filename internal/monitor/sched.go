@@ -1,6 +1,6 @@
 package monitor
 
-import "github.com/yrashk/ainspect/internal/proc"
+import "github.com/inferal-oss/ainspect/internal/proc"
 
 // Sched are scheduling rates over the last interval.
 type Sched struct {

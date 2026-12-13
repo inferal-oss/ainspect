@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yrashk/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/proc"
 )
 
 // TestPinMovesToEfficiencyCores (macOS) runs a busy process and checks that

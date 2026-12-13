@@ -10,8 +10,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/yrashk/ainspect/internal/guardian"
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 // TestLogViewRenders opens the chat log of whichever chat runs this test

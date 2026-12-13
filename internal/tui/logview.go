@@ -10,11 +10,11 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/yrashk/ainspect/internal/agents"
-	"github.com/yrashk/ainspect/internal/monitor"
-	"github.com/yrashk/ainspect/internal/proc"
-	"github.com/yrashk/ainspect/internal/tail"
-	"github.com/yrashk/ainspect/internal/transcript"
+	"github.com/inferal-oss/ainspect/internal/agents"
+	"github.com/inferal-oss/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/tail"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 // logView follows a chat transcript or a process's output file in the

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/yrashk/ainspect/internal/format"
-	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/format"
+	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
 // Offender is a process driving memory pressure, agent or not.

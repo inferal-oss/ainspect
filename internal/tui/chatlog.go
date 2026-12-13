@@ -8,8 +8,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/yrashk/ainspect/internal/theme"
-	"github.com/yrashk/ainspect/internal/transcript"
+	"github.com/inferal-oss/ainspect/internal/theme"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 // A chat log is shown as blocks: messages, and groups of consecutive tool

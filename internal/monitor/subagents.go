@@ -3,7 +3,7 @@ package monitor
 import (
 	"time"
 
-	"github.com/yrashk/ainspect/internal/agents"
+	"github.com/inferal-oss/ainspect/internal/agents"
 )
 
 // Subagent is an agent a chat spawned.

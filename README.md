@@ -1,156 +1,165 @@
 # ainspect
 
-Inspect running AI coding agents — Claude Code and Codex — from one CLI.
+**A `top` for AI coding agents.** See which Claude Code and Codex chats are
+eating your CPU, memory, disk and network, jump straight to them, and stop a
+runaway build before it freezes your machine.
 
-```
-ainspect            # same as `ainspect top`
-ainspect top        # live, btop-style view
-ainspect ps         # one snapshot: each chat with its process tree
-ainspect ps -g      # one line per chat
-ainspect ps -a      # include shared hosts (codex app-server) and desktop apps
-ainspect ps --json  # for scripts
-ainspect goto <id-prefix | pid | title words>   # focus a chat's tab/window
-ainspect pause <chat | pid>    # SIGSTOP a chat, or a process and its subtree
-ainspect resume <chat | pid>   # SIGCONT it again
-ainspect pin <chat | pid> [--cpus 0-3]   # pin (macOS: to efficiency cores)
-ainspect unpin <chat | pid>
+```sh
+go install github.com/inferal-oss/ainspect/cmd/ainspect@latest
+ainspect
 ```
 
-Pausing stops parents before children (then sweeps once more for anything
-spawned meanwhile) and resumes children first. ainspect never stops itself
-or the terminal it runs in. Pausing a Claude chat freezes the `claude`
-process too; pausing a Codex Desktop thread stops only its tools, since the
-app-server is shared.
+---
 
-## How processes are attributed to chats
+Agents run builds, test suites and dev servers on your machine, often several
+chats at once. `top` shows you a wall of `node`, `zsh` and `rustc`;
+**ainspect shows you which conversation started each of them.**
 
-* **Claude Code** registers each live session in `~/.claude/sessions/<pid>.json`
-  (CLI and Claude Desktop alike) — name, cwd, status.
-* Both agents export their chat ID to the tools they spawn:
-  `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`. ainspect reads those from
-  each process's environment (`kern.procargs2` on macOS, `/proc/<pid>/environ`
-  on Linux), so even daemonised children are counted toward the chat that
-  started them.
-* Otherwise a process inherits its parent's chat. Processes serving many
-  chats (a Codex `app-server`, desktop app helpers) form their own rows.
-* macOS hides the environment of Apple platform binaries (`/bin/zsh`,
-  `/usr/bin/make`, …), so a process whose environment is unreadable joins the
-  chat found among its descendants. A readable environment without the chat
-  variable stops that walk, which keeps your own shells out.
-* As a last resort, a Codex tool run is matched to the one recently active
-  thread whose working directory contains its own; such chats are marked ◌.
-* Chat titles: names you gave a chat win (Codex's thread name, a Claude
-  rename), then the agent's generated title.
-* Chats stay listed, idle, for 3 minutes after their last process exits, so
-  Codex threads don't blink out between tool runs.
-* Codex thread titles, models and token counts come from
-  `~/.codex/state_*.sqlite`, opened read-only.
+- **Per-chat resource use**: CPU, memory, disk and network for every Claude
+  Code session and Codex thread, including everything they spawned, with
+  live history graphs.
+- **Guardian**: notices when memory or CPU is heading toward a freeze, names
+  the offender, and deprioritizes or pauses the agent's tool run responsible,
+  while the machine is still usable. Everything is logged and reversible.
+- **Jump to the chat**: focus the exact terminal tab (Ghostty, Terminal.app,
+  iTerm2, WezTerm, tmux) or open the conversation in Claude or Codex Desktop.
+- **Follow a chat live**: read its transcript as it happens, with tool calls
+  folded into expandable groups, or tail a process's output.
+- **Subagents and projects**: see the subagents each chat spawned and group
+  chats by repository (git worktrees included).
+- **Pause, resume and pin** a chat or any process tree; see run-queue wait,
+  instructions per cycle and performance-core share to spot contention.
 
-## Telemetry
+## Install
 
-| | macOS | Linux |
-|-|-|-|
-| CPU, threads | `proc_pid_rusage` | `/proc/<pid>/stat` |
-| Memory | physical footprint | RSS |
-| Disk I/O | `proc_pid_rusage` | `/proc/<pid>/io` |
-| Network | `nettop` | not yet |
+ainspect is a single binary. It needs Go 1.26 or newer; on macOS, also the Xcode
+Command Line Tools (`xcode-select --install`), since it talks to the kernel
+through `libproc`.
 
-## Going to a chat
+```sh
+go install github.com/inferal-oss/ainspect/cmd/ainspect@latest
+```
 
-`enter` / double-click in `top`, or `ainspect goto`:
+Or build from source:
 
-* Terminal sessions: walks up to the terminal emulator and focuses the exact
-  tab by tty — Ghostty, Terminal.app, iTerm2 (AppleScript), WezTerm
-  (`wezterm cli`), and through tmux. Other emulators are just raised.
-* Claude Desktop: `claude://code/continue?session=…`
-* Codex Desktop: `codex://threads/<thread-id>`
+```sh
+git clone https://github.com/inferal-oss/ainspect
+cd ainspect
+make install        # builds and copies to ~/.local/bin (PREFIX=/usr/local to change)
+```
 
-macOS asks once for permission to automate your terminal.
+`make help` lists the other targets (`build`, `test`, `check`, `linux`, …).
 
-## Following a chat or a process
+## Usage
 
-In `top`, `o` on a chat opens its transcript in the bottom panel and follows
-it live: your messages, the agent's replies, tool calls and (folded) results.
-Scroll up with ↑/wheel/PgUp to pause following and page back through
-history, which loads on demand (Codex transcripts can be hundreds of MB);
-End or `F` resumes following.
+```sh
+ainspect                 # live view (same as `ainspect top`)
+ainspect ps              # one snapshot: every chat and its process tree
+ainspect ps -g           # one line per chat; -a adds shared hosts and apps; --json for scripts
+ainspect goto <chat>     # focus a chat's terminal tab or desktop window
+ainspect pause <chat>    # suspend a chat (or `<pid>`: a process and its children)
+ainspect resume <chat>
+ainspect pin <chat>      # macOS: move to efficiency cores; Linux: --cpus 0-3
+ainspect unpin <chat>
+ainspect guardian        # run the guardian without the UI (--watch to only observe)
+ainspect guardian log    # what the guardian saw and did
+ainspect guardian restore --all
+```
 
-Consecutive tool calls between messages collapse into one line (`⚙ 12 tool
-calls  Bash×8 Read×3 Edit  ✗1`). ↑↓ select, enter/→ expands a group into one
-headline per call (with ✓/✗ and output size, `⋯` while running) and a call
-into its input and output; ← collapses. `x` cycles all tool calls between
-collapsed, headlines and expanded. Clicking a row toggles it.
+`<chat>` is a session or thread ID prefix, the PID of any of its processes,
+or a few words from its title.
 
-`o` in the process pane shows where the selected process's stdin, stdout and
-stderr go (file, terminal, or a pipe and which process reads it) and follows
-its output when it is written to a file, or another log the process has
-open for writing. Output going into a pipe can't be read without taking it
-from the agent; the chat log shows it once the agent records it.
+### The live view
 
-## Scheduling and pinning
+| Key | Does |
+| --- | --- |
+| `↑` `↓` · click · wheel | Select a chat |
+| `enter` · double-click | Go to the chat: its terminal tab or desktop window |
+| `o` | Follow the chat's log; in the process pane, the process's output |
+| `t` | Show subagents under their chats |
+| `P` | Group chats by project (on by default) |
+| `tab` | Switch between chats and the process pane |
+| `z` | Pause or resume the chat (or the selected process and its children) |
+| `a` | Pin or unpin |
+| `s` | Scheduling columns: wait %, IPC, P-core share |
+| `G` | Arm or disarm the guardian (armed by default) |
+| `l` | Guardian view: interventions to restore, and its log |
+| `←` `→` · `c m d n p r` · click a header | Sort |
+| `f` | Freeze row order while the numbers keep updating |
+| `/` · `h` | Filter · show or hide shared hosts and desktop apps |
+| `?` | All keys |
 
-`s` in `top` swaps the I/O columns for scheduling ones:
-
-* **WAIT%**: time spent runnable but waiting for a core (percent of one
-  core). Red when a process waits at least a third as long as it runs:
-  it is starved by contention.
-* **IPC**: instructions retired per cycle (macOS). Low IPC means stalls,
-  usually on memory and cache misses; true cache-miss counters need root.
-* **P%**: share of CPU time on performance cores (Apple silicon).
-* **CSW/s**, **PGIN/s**: context switches and pages read from disk.
-
-Linux reads run-queue wait from `/proc/<pid>/schedstat`; IPC needs
-`perf_event_open` and isn't collected yet.
-
-`a` pins the selected chat (or, in the process pane, a process and its
-children); `ainspect pin`/`unpin` do the same from the CLI. On Linux that is
-real CPU affinity on every thread (`--cpus 0-3`). macOS has no affinity API:
-the only steering is moving processes to the efficiency cores (the
-background policy), which is what pinning does there. You can't force a
-process onto the P-cores, but pinning its noisy neighbours frees them.
+In a chat log, `↑` `↓` select tool calls, `enter` expands a group into one
+line per call and a call into its input and output, and `x` cycles all of
+them between collapsed, headlines and expanded. `End` follows live again.
 
 ## Guardian
 
-Keeps runaway agent tool runs (builds, test suites, data jobs…) from freezing
-the machine. It watches the kernel's memory pressure and free-memory trend,
-plus CPU saturation, and steps in while the machine is still usable:
+The guardian watches memory pressure (and where it's heading) and CPU
+saturation, and steps in early:
 
-| level | when | action |
-|-|-|-|
-| elevated | ≤20% free, kernel "warn", or exhaustion forecast < 5m | notify |
-| high | ≤12% free or forecast < 2m | deprioritize the fastest-growing tool run |
-| critical | ≤6% free, kernel "critical", or forecast < 30s | pause the fastest-growing tool run, or, if nothing is growing, the largest (≥ 2 GB) so it can be paged out without thrashing |
-| CPU | ≥95% busy for 15s, agents using ≥ half the machine | deprioritize the heaviest tool run |
+| Level | When | What it does |
+| --- | --- | --- |
+| elevated | ≤ 20% free, kernel warning, or out of memory within 5 min at the current rate | Notifies you |
+| high | ≤ 12% free, or out of memory within 2 min | Deprioritizes the fastest-growing tool run |
+| critical | ≤ 6% free, kernel critical, or out of memory within 30 s | Pauses the fastest-growing tool run, or, if nothing is growing, the largest one |
+| CPU | ≥ 95% busy for 15 s, mostly agents | Deprioritizes the heaviest tool run |
 
-* A *tool run* is the subtree an agent started (e.g. `bash -lc cargo build`
-  and everything under it). Agents themselves, desktop apps and ainspect's
-  own terminal are never touched.
-* Deprioritizing uses macOS's background policy (throttles CPU, disk and
-  network; fully reversible). On Linux it renices to 19, which only root can
-  undo.
-* At most one action every 5s; restored processes are left alone for 10m.
-* Every step goes to `~/Library/Logs/ainspect/guardian.jsonl`
-  (`$XDG_STATE_HOME/ainspect/` on Linux), which is also how a later run knows
-  what to restore.
+- A **tool run** is what an agent started, such as `bash -lc cargo build`
+  and everything under it. The agents themselves, desktop apps and the
+  terminal running ainspect are never touched.
+- Every alert names the processes driving memory, agent or not. When the
+  guardian doesn't act, it says why.
+- Everything is logged to `~/Library/Logs/ainspect/guardian.jsonl`
+  (`$XDG_STATE_HOME/ainspect/` on Linux) and can be undone from the guardian
+  view (`l`) or with `ainspect guardian restore`. Restored processes are left
+  alone for 10 minutes.
+- On macOS, deprioritizing uses the background policy, which throttles CPU,
+  disk and network and is fully reversible. On Linux it renices to 19, which
+  only root can undo.
 
-In `top` it is armed by default (`G` toggles, `--guardian=false` starts
-disarmed); the UI is green while armed
-and shifts to yellow, orange and red as things get worse. `l` opens the
-guardian view: active interventions (`r` restore, `R` restore all) and the
-log. Headless: `ainspect guardian` (`--watch` to only assess),
-`ainspect guardian log`, `ainspect guardian restore <id|pid>|--all`.
+The interface turns green while the guardian is armed, then yellow, orange
+and red as things get worse.
 
-## top keys
+## How it works
 
-`↑↓`/wheel select · `enter`/double-click go · `o` chat log / process output ·
-`t` subagents under their
-chats (Codex child threads with their own processes and metrics; Claude
-subagents, which run inside the parent process, as info rows; running ones
-and those active in the last 15 minutes) ·
-`tab` process pane · `s` scheduling columns · `a` pin/unpin · `P` toggles
-grouping chats by project, on by default (`--projects=false` to start
-ungrouped; worktrees count as their repository) · `z` pause/resume the chat (or, in the process pane, the
-process and its subtree) · `←→`, `c m d n p r` or click a header to sort ·
-`f` freeze row order while values keep updating · `G` guardian · `l` guardian
-view · `/` filter · `h` hosts ·
-`+`/`-` interval · `space` pause refreshing · `q` quit
+ainspect works out which chat each process belongs to from what the agents
+leave behind:
+
+- Claude Code keeps a registry of live sessions in `~/.claude/sessions`.
+- Both agents tag the tools they run with `CLAUDE_CODE_SESSION_ID` or
+  `CODEX_THREAD_ID`, which ainspect reads from the process environment.
+- Everything else follows the process tree. macOS hides the environment of
+  Apple's own binaries (`/bin/zsh`, `/usr/bin/make`…), so a shell joins the
+  chat found among its children; as a last resort a Codex tool run is matched
+  by working directory, and marked `◌`.
+
+Titles, models and token counts come from Claude's transcripts and Codex's
+state database, read-only. ainspect reads only those two environment
+variables from other processes, never sends anything over the network, and
+only acts on processes when you, or the armed guardian, ask it to.
+
+### Platform support
+
+macOS (Apple silicon and Intel) is the primary platform. Linux works for
+everything except:
+
+| | macOS | Linux |
+| --- | --- | --- |
+| CPU, memory, disk | ✓ | ✓ |
+| Network per process | ✓ (`nettop`) | not yet |
+| IPC, P-core share | ✓ | not yet |
+| Pinning | efficiency cores only (no affinity API) | any CPUs |
+| Undoing deprioritize | ✓ | needs root |
+| Going to a desktop chat | ✓ | — |
+
+## Development
+
+```sh
+make check   # gofmt, go vet (macOS and Linux), tests
+make build   # ./bin/ainspect
+make linux   # cross-compile ./bin/ainspect-linux-amd64
+```
+
+Some tests read the live system (they skip themselves when there are no
+agents running); a few developer diagnostics run only with `AINSPECT_DIAG=1`.

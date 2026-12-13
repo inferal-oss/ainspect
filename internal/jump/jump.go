@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/yrashk/ainspect/internal/monitor"
-	"github.com/yrashk/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/proc"
 )
 
 type dryRunKey struct{}

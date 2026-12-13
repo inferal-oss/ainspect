@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/yrashk/ainspect/internal/tui"
+	"github.com/inferal-oss/ainspect/internal/tui"
 )
 
 func topCmd() *cobra.Command {

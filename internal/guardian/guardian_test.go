@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yrashk/ainspect/internal/control"
-	"github.com/yrashk/ainspect/internal/monitor"
-	"github.com/yrashk/ainspect/internal/proc"
-	"github.com/yrashk/ainspect/internal/sys"
+	"github.com/inferal-oss/ainspect/internal/control"
+	"github.com/inferal-oss/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/sys"
 )
 
 type fakeActuator struct {

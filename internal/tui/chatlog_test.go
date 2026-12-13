@@ -9,8 +9,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/yrashk/ainspect/internal/guardian"
-	"github.com/yrashk/ainspect/internal/transcript"
+	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 func writeClaudeTranscript(t *testing.T) string {

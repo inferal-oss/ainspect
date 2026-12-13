@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/yrashk/ainspect/internal/cli"
+	"github.com/inferal-oss/ainspect/internal/cli"
 )
 
 func main() {

@@ -1,6 +1,6 @@
-module github.com/yrashk/ainspect
+module github.com/inferal-oss/ainspect
 
-go 1.27.3
+go 1.26.0
 
 require (
 	charm.land/bubbletea/v2 v2.3.0
