@@ -29,6 +29,7 @@ type layout struct {
 
 	ivDataY, ivRows, ivOffset int // guardian view: intervention rows
 	logTop                    int // guardian view: first line of the event log
+	logDataY, logStart        int // log panel: first content line, first row shown
 }
 
 type rowRef struct {
@@ -452,6 +453,11 @@ func (m *model) footer(w int) string {
 		keys = []struct{ k, d string }{
 			{"↑↓/wheel", "scroll"}, {"pgup/pgdn", "page"}, {"home", "earliest"}, {"End/F", "follow"},
 			{"tab", "chats"}, {"o", "other chat"}, {"esc", "close"}, {"q", "quit"},
+		}
+		if m.logv.tr != nil {
+			keys = append([]struct{ k, d string }{
+				{"↑↓", "select"}, {"enter/→", "expand"}, {"←", "collapse"}, {"x", "expand all"},
+			}, keys[1:]...)
 		}
 	} else if m.guardView {
 		keys = []struct{ k, d string }{

@@ -12,6 +12,7 @@ type codexLine struct {
 		Type      string          `json:"type"`
 		Role      string          `json:"role"`
 		Name      string          `json:"name"`
+		CallID    string          `json:"call_id"`
 		Arguments string          `json:"arguments"`
 		Input     string          `json:"input"`
 		Output    json.RawMessage `json:"output"`
@@ -63,11 +64,11 @@ func parseCodex(line string) []Entry {
 		}
 		return []Entry{{Time: ts, Kind: Reasoning, Text: strings.Join(texts, "\n")}}
 	case "function_call":
-		return []Entry{{Time: ts, Kind: Tool, Title: p.Name, Text: summarizeInput(json.RawMessage(p.Arguments))}}
+		return []Entry{{Time: ts, Kind: Tool, Title: p.Name, Text: summarizeInput(json.RawMessage(p.Arguments)), CallID: p.CallID}}
 	case "custom_tool_call":
-		return []Entry{{Time: ts, Kind: Tool, Title: p.Name, Text: p.Input}}
+		return []Entry{{Time: ts, Kind: Tool, Title: p.Name, Text: p.Input, CallID: p.CallID}}
 	case "function_call_output", "custom_tool_call_output":
-		return []Entry{{Time: ts, Kind: Result, Text: codexOutput(p.Output)}}
+		return []Entry{{Time: ts, Kind: Result, Text: codexOutput(p.Output), CallID: p.CallID}}
 	}
 	return nil
 }

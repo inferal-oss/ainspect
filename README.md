@@ -71,6 +71,12 @@ Scroll up with ↑/wheel/PgUp to pause following and page back through
 history, which loads on demand (Codex transcripts can be hundreds of MB);
 End or `F` resumes following.
 
+Consecutive tool calls between messages collapse into one line (`⚙ 12 tool
+calls  Bash×8 Read×3 Edit  ✗1`). ↑↓ select, enter/→ expands a group into one
+headline per call (with ✓/✗ and output size, `⋯` while running) and a call
+into its input and output; ← collapses. `x` cycles all tool calls between
+collapsed, headlines and expanded. Clicking a row toggles it.
+
 `o` in the process pane shows where the selected process's stdin, stdout and
 stderr go (file, terminal, or a pipe and which process reads it) and follows
 its output when it is written to a file, or another log the process has

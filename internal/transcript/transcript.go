@@ -30,6 +30,8 @@ type Entry struct {
 	Title string // tool name, for tool calls and results
 	Text  string
 	Error bool
+	// CallID pairs a tool call with its result.
+	CallID string
 }
 
 type parser func(line string) []Entry

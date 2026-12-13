@@ -532,6 +532,11 @@ func (m *model) inProcs(y int) bool {
 // click handles a left click: header cells sort, rows select, and a second
 // click on the same chat goes to it.
 func (m *model) click(x, y int) tea.Cmd {
+	if m.logv != nil && !m.guardView && m.inProcs(y) {
+		m.focus = focusProcs
+		m.clickLog(y)
+		return nil
+	}
 	if m.guardView {
 		if i := y - m.lay.ivDataY; i >= 0 && i < m.lay.ivRows {
 			m.ivSel = i + m.lay.ivOffset

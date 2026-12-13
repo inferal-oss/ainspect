@@ -14,7 +14,6 @@ import (
 	"github.com/yrashk/ainspect/internal/monitor"
 	"github.com/yrashk/ainspect/internal/proc"
 	"github.com/yrashk/ainspect/internal/tail"
-	"github.com/yrashk/ainspect/internal/theme"
 	"github.com/yrashk/ainspect/internal/transcript"
 )
 
@@ -34,7 +33,13 @@ type logView struct {
 	version int // bumped when content changes, for the wrap cache
 
 	cacheKey [2]int
-	lines    []string
+	rows     []logRow
+	lines    []string // rows' text
+
+	// Chat logs only: tool-call groups and calls can be expanded.
+	cursor string          // key of the selected row, "" when none
+	global int             // expandNone, expandHeadlines or expandAll
+	open   map[string]bool // per-row overrides of global
 }
 
 type logTickMsg struct{}
@@ -45,7 +50,7 @@ func logTick() tea.Cmd {
 
 // openChatLog follows the selected chat's transcript.
 func (m *model) openChatLog(g *monitor.Group) tea.Cmd {
-	v := &logView{title: g.Title, agent: g.Agent, groupKey: g.Key, follow: true}
+	v := &logView{title: g.Title, agent: g.Agent, groupKey: g.Key, follow: true, open: map[string]bool{}}
 	path := g.Transcript
 	if path == "" && g.Agent == "claude" && g.Kind == monitor.KindChat {
 		path = transcript.ClaudePath(agents.ClaudeDir(), g.ID)
@@ -255,74 +260,31 @@ func (m *model) logLines(w int) []string {
 	if v.cacheKey == key && v.lines != nil {
 		return v.lines
 	}
-	var out []string
+	var rows []logRow
 	switch {
 	case v.tr != nil:
-		out = renderEntries(v.tr.Entries(), v.agent, w)
+		rows = v.chatRows(w)
 	case v.file != nil:
 		for _, l := range v.file.Lines() {
 			l = ansi.Strip(strings.ReplaceAll(l, "\t", "    "))
-			out = append(out, strings.Split(ansi.Hardwrap(l, w, true), "\n")...)
+			for _, wl := range strings.Split(ansi.Hardwrap(l, w, true), "\n") {
+				rows = append(rows, logRow{text: wl})
+			}
 		}
 	}
-	v.lines, v.cacheKey = out, key
-	return out
+	v.rows = rows
+	v.lines = make([]string, len(rows))
+	for i, r := range rows {
+		v.lines[i] = r.text
+	}
+	v.cacheKey = key
+	return v.lines
 }
 
 // Per-kind rendering of transcript entries.
 var entryLimits = map[string]int{
 	transcript.User: 30, transcript.Assistant: 40, transcript.Tool: 6,
 	transcript.Result: 8, transcript.Reasoning: 4,
-}
-
-func renderEntries(entries []transcript.Entry, agent string, w int) []string {
-	var out []string
-	agentName := lipgloss.NewStyle().Foreground(theme.AgentColor(agent)).Bold(true)
-	textW := max(w-4, 10)
-	for _, e := range entries {
-		ts := styleDim.Render(e.Time.Local().Format("15:04:05") + "  ")
-		var head string
-		body := styleText
-		switch e.Kind {
-		case transcript.User:
-			head = styleKey.Render("▶ you")
-		case transcript.Assistant:
-			head = agentName.Render("◀ " + agent)
-		case transcript.Tool:
-			head = lipgloss.NewStyle().Foreground(theme.Codex).Render("⚙ " + e.Title)
-			body = styleDim
-		case transcript.Result:
-			head = styleDim.Render("↳ result")
-			if e.Error {
-				head = lipgloss.NewStyle().Foreground(colErr).Render("↳ error")
-			}
-			body = styleDim
-		case transcript.Reasoning:
-			head = styleDim.Italic(true).Render("… thinking")
-			body = styleDim.Italic(true)
-		}
-		text := strings.TrimRight(ansi.Strip(strings.ReplaceAll(e.Text, "\t", "    ")), "\n ")
-		lines := strings.Split(ansi.Wrap(text, textW, " "), "\n")
-		limit := entryLimits[e.Kind]
-		more := 0
-		if limit > 0 && len(lines) > limit {
-			more = len(lines) - limit
-			lines = lines[:limit]
-		}
-		// Short single-line items sit on the header line.
-		if len(lines) == 1 && ansi.StringWidth(lines[0]) <= w-ansi.StringWidth(ts+head)-2 {
-			out = append(out, ts+head+"  "+body.Render(lines[0]))
-			continue
-		}
-		out = append(out, ts+head)
-		for _, l := range lines {
-			out = append(out, "  "+body.Render(l))
-		}
-		if more > 0 {
-			out = append(out, styleDim.Render(fmt.Sprintf("  … %d more lines", more)))
-		}
-	}
-	return out
 }
 
 // logPanel renders the followed log in the bottom panel.
@@ -345,7 +307,14 @@ func (m *model) logPanel(w, y0, h int) string {
 	v.scroll = min(v.scroll, max(len(lines)-rows, 0))
 	end := len(lines) - v.scroll
 	start := max(end-rows, 0)
-	body = append(body, lines[start:end]...)
+	m.lay.logDataY, m.lay.logStart = y0+1+len(body), start
+	for i := start; i < end; i++ {
+		line := lines[i]
+		if v.cursor != "" && v.rows[i].key == v.cursor {
+			line = selectedRow(line, inner, true)
+		}
+		body = append(body, line)
+	}
 
 	kind := "chat log"
 	if v.file != nil {
@@ -357,6 +326,9 @@ func (m *model) logPanel(w, y0, h int) string {
 	}
 	if start == 0 && ((v.tr != nil && v.tr.AtStart()) || (v.file != nil && v.file.AtStart())) {
 		status = styleDim.Render("beginning · ") + status
+	}
+	if v.tr != nil {
+		status = styleDim.Render("tools ") + styleKey.Render(expandNames[v.global]) + styleDim.Render(" (x) · ") + status
 	}
 	return box(kind+" · "+v.title, status, body, w, h, true)
 }
@@ -382,6 +354,9 @@ func (m *model) logKey(k string) bool {
 	if m.focus != focusProcs {
 		return false
 	}
+	if v.tr != nil && m.chatLogKey(k, page) {
+		return true
+	}
 	switch k {
 	case "up", "k":
 		m.scrollLog(-1, page)
@@ -399,4 +374,130 @@ func (m *model) logKey(k string) bool {
 		return false
 	}
 	return true
+}
+
+// chatLogKey handles navigation and expansion in a chat log: ↑↓ move a
+// cursor over tool groups and calls, enter/space/→ toggle, ← closes or
+// jumps to the enclosing group, x cycles expand-all.
+func (m *model) chatLogKey(k string, page int) bool {
+	v := m.logv
+	switch k {
+	case "x":
+		v.global = (v.global + 1) % len(expandNames)
+		v.open = map[string]bool{}
+		v.version++
+		m.notify(msgInfo, "Tool calls "+expandNames[v.global], "x cycles collapsed · headlines · expanded")
+	case "up", "k":
+		m.moveLogCursor(-1, page)
+	case "down", "j":
+		m.moveLogCursor(1, page)
+	case "enter", " ", "right", "l":
+		if v.cursor == "" {
+			m.moveLogCursor(0, page)
+		}
+		m.toggleLogRow(v.cursor, nil)
+	case "left", "h":
+		if i := v.rowIndex(v.cursor); i >= 0 {
+			r := v.rows[i]
+			if r.open {
+				m.toggleLogRow(r.key, ptr(false))
+			} else if r.group != "" && r.group != r.key {
+				v.cursor = r.group
+				m.toggleLogRow(r.group, ptr(false))
+			}
+		}
+	default:
+		return false
+	}
+	m.keepCursorVisible(page)
+	return true
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func (v *logView) rowIndex(key string) int {
+	if key == "" {
+		return -1
+	}
+	for i, r := range v.rows {
+		if r.key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// moveLogCursor moves to the next selectable row in direction d; d == 0
+// (or no cursor yet) picks the last selectable row on screen.
+func (m *model) moveLogCursor(d, page int) {
+	v := m.logv
+	v.follow = false
+	i := v.rowIndex(v.cursor)
+	if i < 0 || d == 0 {
+		end := len(v.rows) - v.scroll
+		for j := end - 1; j >= 0; j-- {
+			if v.rows[j].key != "" {
+				v.cursor = v.rows[j].key
+				return
+			}
+		}
+		return
+	}
+	for j := i + d; j >= 0 && j < len(v.rows); j += d {
+		if v.rows[j].key != "" {
+			v.cursor = v.rows[j].key
+			return
+		}
+	}
+	if d < 0 {
+		m.scrollLog(-page, page) // at the top: load earlier history
+	}
+}
+
+// toggleLogRow opens or closes a group or call; to forces a state.
+func (m *model) toggleLogRow(key string, to *bool) {
+	v := m.logv
+	i := v.rowIndex(key)
+	if i < 0 {
+		return
+	}
+	open := !v.rows[i].open
+	if to != nil {
+		open = *to
+	}
+	v.open[key] = open
+	v.version++
+	m.logLines(v.cacheW())
+}
+
+// keepCursorVisible scrolls so the cursor row is on screen.
+func (m *model) keepCursorVisible(page int) {
+	v := m.logv
+	i := v.rowIndex(v.cursor)
+	if i < 0 {
+		return
+	}
+	rows := max(m.lay.procsBottom-m.lay.logDataY, 1)
+	end := len(v.rows) - v.scroll
+	start := end - rows
+	switch {
+	case i < start:
+		v.scroll = len(v.rows) - (i + rows)
+	case i >= end:
+		v.scroll = len(v.rows) - i - 1
+	}
+	v.scroll = max(v.scroll, 0)
+	v.follow = false
+}
+
+// clickLog selects and toggles the clicked tool group or call.
+func (m *model) clickLog(y int) {
+	v := m.logv
+	i := m.lay.logStart + (y - m.lay.logDataY)
+	if y < m.lay.logDataY || i < 0 || i >= len(v.rows) || v.rows[i].key == "" {
+		return
+	}
+	v.cursor = v.rows[i].key
+	v.follow = false
+	m.toggleLogRow(v.cursor, nil)
 }

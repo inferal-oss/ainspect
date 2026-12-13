@@ -23,6 +23,7 @@ type claudeBlock struct {
 	Input    json.RawMessage `json:"input"`
 	Content  json.RawMessage `json:"content"`
 	IsError  bool            `json:"is_error"`
+	UseID    string          `json:"tool_use_id"`
 }
 
 // parseClaude turns one Claude Code transcript line into entries. Only user
@@ -59,9 +60,9 @@ func parseClaude(line string) []Entry {
 				out = append(out, Entry{Time: ts, Kind: Reasoning, Text: b.Thinking})
 			}
 		case "tool_use":
-			out = append(out, Entry{Time: ts, Kind: Tool, Title: b.Name, Text: summarizeInput(b.Input)})
+			out = append(out, Entry{Time: ts, Kind: Tool, Title: b.Name, Text: summarizeInput(b.Input), CallID: b.ID})
 		case "tool_result":
-			out = append(out, Entry{Time: ts, Kind: Result, Text: claudeResultText(b.Content), Error: b.IsError})
+			out = append(out, Entry{Time: ts, Kind: Result, Text: claudeResultText(b.Content), Error: b.IsError, CallID: b.UseID})
 		}
 	}
 	return out
