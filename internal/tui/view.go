@@ -82,6 +82,9 @@ func (m *model) render() string {
 	detailH := 0
 	if rest >= 14 {
 		detailH = max(rest*2/5, 7)
+		if m.logv != nil {
+			detailH = max(rest*3/5, 9) // a log needs room to read
+		}
 	}
 	chatsH := rest - detailH
 
@@ -98,7 +101,10 @@ func (m *model) render() string {
 		parts = append(parts, m.guardianPanel(w, y, rest))
 	} else {
 		parts = append(parts, m.chatsPanel(w, y, chatsH))
-		if detailH > 0 {
+		switch {
+		case detailH > 0 && m.logv != nil:
+			parts = append(parts, m.logPanel(w, y+chatsH, detailH))
+		case detailH > 0:
 			parts = append(parts, m.detailPanel(w, y+chatsH, detailH))
 		}
 	}
@@ -442,14 +448,19 @@ func (m *model) footer(w int) string {
 		return fit(" "+styleKey.Render("/")+m.filter+"▏ "+styleDim.Render("enter apply · esc clear"), w)
 	}
 	keys := []struct{ k, d string }{}
-	if m.guardView {
+	if m.logv != nil && !m.guardView {
+		keys = []struct{ k, d string }{
+			{"↑↓/wheel", "scroll"}, {"pgup/pgdn", "page"}, {"home", "earliest"}, {"End/F", "follow"},
+			{"tab", "chats"}, {"o", "other chat"}, {"esc", "close"}, {"q", "quit"},
+		}
+	} else if m.guardView {
 		keys = []struct{ k, d string }{
 			{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"pgup/pgdn", "scroll log"},
 			{"G", "guardian on/off"}, {"l/esc", "back"}, {"q", "quit"},
 		}
 	} else {
 		keys = []struct{ k, d string }{
-			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
+			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"o", "chat log / output"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
 			{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
 			{"mouse", "click · dbl-click go · wheel"},
 		}

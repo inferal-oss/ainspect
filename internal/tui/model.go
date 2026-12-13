@@ -58,6 +58,7 @@ type model struct {
 	// frozen keeps rows in their current order while values keep updating.
 	frozen bool
 
+	logv      *logView // bottom panel follows a chat log or process output
 	guard     *guardian.Guardian
 	guardView bool           // the guardian view replaces chats and processes
 	ivSel     int            // selected intervention in the guardian view
@@ -159,6 +160,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.sample()
 
+	case logTickMsg:
+		if m.logv == nil {
+			return m, nil
+		}
+		m.pollLog()
+		return m, logTick()
+
 	case controlMsg:
 		m.setStatus(msg.msg, msg.err != nil)
 		// Show the new state right away rather than at the next tick.
@@ -193,6 +201,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.moveIntervention(d)
 			}
+			return m, nil
+		}
+		if m.logv != nil && m.inProcs(mo.Y) {
+			m.focus = focusProcs
+			m.scrollLog(3*d, max(m.height/2, 5))
 			return m, nil
 		}
 		if m.inProcs(mo.Y) {
@@ -241,6 +254,9 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if handled := m.guardKey(k); handled {
 			return m, nil
 		}
+	}
+	if m.logv != nil && m.logKey(k) {
+		return m, nil
 	}
 	switch k {
 	case "q", "ctrl+c":
@@ -302,6 +318,13 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshView()
 	case "t":
 		m.tree = !m.tree
+	case "o":
+		if g := m.selected(); g != nil {
+			if m.focus == focusProcs && m.procSel < len(g.Procs) {
+				return m, m.openStdio(g, g.Procs[m.procSel])
+			}
+			return m, m.openChatLog(g)
+		}
 	case "z":
 		return m, m.togglePause()
 	case "f":

@@ -31,6 +31,14 @@ app-server is shared.
   started them.
 * Otherwise a process inherits its parent's chat. Processes serving many
   chats (a Codex `app-server`, desktop app helpers) form their own rows.
+* macOS hides the environment of Apple platform binaries (`/bin/zsh`,
+  `/usr/bin/make`, …), so a process whose environment is unreadable joins the
+  chat found among its descendants. A readable environment without the chat
+  variable stops that walk, which keeps your own shells out.
+* As a last resort, a Codex tool run is matched to the one recently active
+  thread whose working directory contains its own; such chats are marked ◌.
+* Chats stay listed, idle, for 3 minutes after their last process exits, so
+  Codex threads don't blink out between tool runs.
 * Codex thread titles, models and token counts come from
   `~/.codex/state_*.sqlite`, opened read-only.
 
@@ -54,6 +62,20 @@ app-server is shared.
 * Codex Desktop: `codex://threads/<thread-id>`
 
 macOS asks once for permission to automate your terminal.
+
+## Following a chat or a process
+
+In `top`, `o` on a chat opens its transcript in the bottom panel and follows
+it live: your messages, the agent's replies, tool calls and (folded) results.
+Scroll up with ↑/wheel/PgUp to pause following and page back through
+history, which loads on demand (Codex transcripts can be hundreds of MB);
+End or `F` resumes following.
+
+`o` in the process pane shows where the selected process's stdin, stdout and
+stderr go (file, terminal, or a pipe and which process reads it) and follows
+its output when it is written to a file, or another log the process has
+open for writing. Output going into a pipe can't be read without taking it
+from the agent; the chat log shows it once the agent records it.
 
 ## Guardian
 
@@ -87,7 +109,8 @@ log. Headless: `ainspect guardian` (`--watch` to only assess),
 
 ## top keys
 
-`↑↓`/wheel select · `enter`/double-click go · `t` inline process trees ·
+`↑↓`/wheel select · `enter`/double-click go · `o` chat log / process output ·
+`t` inline process trees ·
 `tab` process pane · `z` pause/resume the chat (or, in the process pane, the
 process and its subtree) · `←→`, `c m d n p r` or click a header to sort ·
 `f` freeze row order while values keep updating · `G` guardian · `l` guardian
