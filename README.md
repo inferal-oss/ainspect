@@ -1,181 +1,230 @@
+<div align="center">
+
 # ainspect
 
-**A `top` for AI coding agents.** See which Claude Code and Codex chats are
-eating your CPU, memory, disk and network, jump straight to them, and stop a
-runaway build before it freezes your machine.
+**`top` for AI coding agents.**
 
-```sh
-go install github.com/inferal-oss/ainspect/cmd/ainspect@latest
-ainspect
-```
+See which Claude Code, Codex, pi, opencode, Gemini… chats are eating your CPU and memory,<br>
+jump straight to them, and stop a runaway build before it freezes your machine.
 
----
+[![CI](https://github.com/inferal-oss/ainspect/actions/workflows/ci.yml/badge.svg)](https://github.com/inferal-oss/ainspect/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/inferal-oss/ainspect)](go.mod)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 
-Agents run builds, test suites and dev servers on your machine, often several
-chats at once. `top` shows you a wall of `node`, `zsh` and `rustc`;
-**ainspect shows you which conversation started each of them.**
+<img src="docs/screenshot.svg" alt="ainspect's live view: chats grouped by project with CPU and memory history, and the selected chat's process tree" width="100%">
 
-- **Per-chat resource use**: CPU, memory, disk and network for every Claude
-  Code session and Codex thread, including everything they spawned, with
-  live history graphs.
-- **Guardian**: notices when memory or CPU is heading toward a freeze, names
-  the offender, and deprioritizes or pauses the agent's tool run responsible,
-  while the machine is still usable. Everything is logged and reversible.
-- **Jump to the chat**: focus the exact terminal tab (Ghostty, Terminal.app,
-  iTerm2, WezTerm, tmux) or open the conversation in Claude or Codex Desktop.
-- **Follow a chat live**: read its transcript as it happens, with tool calls
+</div>
+
+## Why
+
+Coding agents run builds, test suites and dev servers on your machine, often
+several chats at once. `top` shows you a wall of `node`, `zsh` and `rustc`.
+**ainspect shows you which conversation started each of them**, how much they
+use, and lets you act on it.
+
+## Features
+
+- **Per-chat resource use.** CPU, memory, disk and network for every session,
+  including everything it spawned, with live history graphs.
+- **Guardian.** Spots memory or CPU heading toward a freeze, names the
+  offender, and deprioritizes or pauses the responsible tool run while the
+  machine is still usable. Every step is logged and reversible.
+- **Go to the chat.** Focus the exact terminal tab (Ghostty, Terminal.app,
+  iTerm2, WezTerm, tmux) or open the conversation in its desktop app.
+- **Follow a chat live.** Read the transcript as it happens, with tool calls
   folded into expandable groups, or tail a process's output.
-- **Subagents and projects**: see the subagents each chat spawned and group
-  chats by repository (git worktrees included).
-- **Any harness**: other agents plug in through a small executable that
-  reports their sessions ([docs/plugins.md](docs/plugins.md)).
-- **Pause, resume and pin** a chat or any process tree; see run-queue wait,
-  instructions per cycle and performance-core share to spot contention.
+- **Subagents and projects.** See the subagents each chat spawned and group
+  chats by repository, worktrees included.
+- **Pause, resume and pin** a chat or any process tree. Run-queue wait,
+  instructions per cycle and performance-core share show contention.
+- **Any harness.** Eight are built in; anything else plugs in with a small
+  executable.
 
 ## Install
 
-ainspect is a single binary. It needs Go 1.26 or newer; on macOS, also the Xcode
-Command Line Tools (`xcode-select --install`), since it talks to the kernel
-through `libproc`.
-
 ```sh
 go install github.com/inferal-oss/ainspect/cmd/ainspect@latest
 ```
 
-Or build from source:
+You need Go 1.26 or newer. On macOS, also the Xcode Command Line Tools
+(`xcode-select --install`): ainspect talks to the kernel through `libproc`.
+
+<details>
+<summary>Build from source</summary>
 
 ```sh
 git clone https://github.com/inferal-oss/ainspect
 cd ainspect
-make install        # builds and copies to ~/.local/bin (PREFIX=/usr/local to change)
+make install        # to ~/.local/bin; PREFIX=/usr/local make install to change
 ```
 
-`make help` lists the other targets (`build`, `test`, `check`, `linux`, …).
+`make help` lists the other targets.
+
+</details>
+
+## Quick start
+
+```sh
+ainspect             # the live view
+ainspect ps          # a snapshot: every chat and its process tree
+ainspect agents      # which harnesses and plugins ainspect found
+```
+
+In the live view, select a chat and press <kbd>enter</kbd> to jump to it,
+<kbd>o</kbd> to follow its log, <kbd>z</kbd> to pause it, and <kbd>?</kbd> for
+every key.
+
+## Supported harnesses
+
+| Harness | Status | How sessions are found | Titles & metadata | Chat log |
+| --- | --- | --- | :---: | :---: |
+| [Claude Code](https://claude.com/claude-code) (CLI & Desktop) | ✅ Tested | session registry, `CLAUDE_CODE_SESSION_ID` | ✓ | ✓ |
+| [Codex](https://github.com/openai/codex) (CLI & Desktop) | ✅ Tested | `CODEX_THREAD_ID` | ✓ | ✓ |
+| [pi](https://github.com/earendil-works/pi) | 🧪 Untested | `PI_SESSION_ID`, process directory | ✓ | ✓ |
+| [opencode](https://github.com/sst/opencode) | 🧪 Untested | `OPENCODE_SESSION_ID` | ✓ | — |
+| [Qwen Code](https://github.com/QwenLM/qwen-code) | 🧪 Untested | session locks, `QWEN_CODE_SESSION_ID` | ✓ | ✓ |
+| [Goose](https://github.com/block/goose) | 🧪 Untested | `AGENT_SESSION_ID` | ✓ | — |
+| [Gemini CLI](https://github.com/google-gemini/gemini-cli) | 🧪 Untested | process directory | ✓ | — |
+| [Antigravity](https://antigravity.google) | 🧪 Untested, limited | processes; `agy --conversation` | — | — |
+| Anything else | 🔌 [Plugin](docs/plugins.md) | your plugin | ✓ | ✓ |
+
+**Tested** harnesses have been verified against real installations.
+**Untested** ones were built from each project's source and documentation but
+haven't been run against a real installation yet. If you use one, please
+[report](https://github.com/inferal-oss/ainspect/issues) what works and what
+doesn't. Antigravity stores conversations as undocumented protobuf, so it's
+supported at the process level only.
+
+Not supported yet: Crush (one lock per project, no session id in commands),
+Aider (a Markdown log only), and closed-source agents whose formats aren't
+documented (Amp, Cursor CLI, Factory Droid). A [plugin](docs/plugins.md) can
+cover any of them.
 
 ## Usage
 
-```sh
-ainspect                 # live view (same as `ainspect top`)
-ainspect ps              # one snapshot: every chat and its process tree
-ainspect ps -g           # one line per chat; -a adds shared hosts and apps; --json for scripts
-ainspect goto <chat>     # focus a chat's terminal tab or desktop window
-ainspect pause <chat>    # suspend a chat (or `<pid>`: a process and its children)
-ainspect resume <chat>
-ainspect pin <chat>      # macOS: move to efficiency cores; Linux: --cpus 0-3
-ainspect unpin <chat>
-ainspect guardian        # run the guardian without the UI (--watch to only observe)
-ainspect guardian log    # what the guardian saw and did
-ainspect guardian restore --all
-ainspect agents          # built-in agents and plugins found
-```
+| Command | Does |
+| --- | --- |
+| `ainspect` / `ainspect top` | Live view |
+| `ainspect ps [-g] [-a] [--json]` | Snapshot with process trees; `-g` one line per chat, `-a` include hosts and apps |
+| `ainspect goto <chat>` | Focus the chat's terminal tab or desktop window |
+| `ainspect pause <chat>` / `resume` | Suspend or resume a chat, or (given a PID) a process and its children |
+| `ainspect pin <chat>` / `unpin` | Pin to CPUs (Linux `--cpus 0-3`; macOS: efficiency cores) |
+| `ainspect guardian [--watch]` | Run the guardian without the UI |
+| `ainspect guardian log` / `restore` | Review and undo what the guardian did |
+| `ainspect agents` | List built-in harnesses and plugins |
 
-`<chat>` is a session or thread ID prefix, the PID of any of its processes,
-or a few words from its title.
+`<chat>` is a session ID prefix, the PID of any of its processes, or a few
+words of its title.
 
-### The live view
+<details>
+<summary>Keys in the live view</summary>
 
 | Key | Does |
 | --- | --- |
-| `↑` `↓` · click · wheel | Select a chat |
-| `enter` · double-click | Go to the chat: its terminal tab or desktop window |
-| `o` | Follow the chat's log; in the process pane, the process's output |
-| `t` | Show subagents under their chats |
-| `P` | Group chats by project (on by default) |
-| `tab` | Switch between chats and the process pane |
-| `z` | Pause or resume the chat (or the selected process and its children) |
-| `a` | Pin or unpin |
-| `s` | Scheduling columns: wait %, IPC, P-core share |
-| `G` | Arm or disarm the guardian (armed by default) |
-| `l` | Guardian view: interventions to restore, and its log |
-| `←` `→` · `c m d n p r` · click a header | Sort |
-| `f` | Freeze row order while the numbers keep updating |
-| `/` · `h` | Filter · show or hide shared hosts and desktop apps |
-| `?` | All keys |
+| <kbd>↑</kbd> <kbd>↓</kbd>, click, wheel | Select |
+| <kbd>enter</kbd>, double-click | Go to the chat |
+| <kbd>o</kbd> | Follow the chat's log; in the process pane, the process's output |
+| <kbd>t</kbd> | Show subagents under their chats |
+| <kbd>P</kbd> | Group by project (on by default) |
+| <kbd>tab</kbd> | Switch between chats and the process pane |
+| <kbd>z</kbd> | Pause or resume |
+| <kbd>a</kbd> | Pin or unpin |
+| <kbd>s</kbd> | Scheduling columns: wait %, IPC, P-core share |
+| <kbd>G</kbd> | Arm or disarm the guardian |
+| <kbd>l</kbd> | Guardian view: interventions, history, log |
+| <kbd>←</kbd> <kbd>→</kbd>, <kbd>c</kbd> <kbd>m</kbd> <kbd>d</kbd> <kbd>n</kbd> <kbd>p</kbd> <kbd>r</kbd>, click a header | Sort |
+| <kbd>f</kbd> | Freeze row order while values keep updating |
+| <kbd>/</kbd> | Filter |
+| <kbd>h</kbd> | Show or hide shared hosts and desktop apps |
+| <kbd>+</kbd> <kbd>-</kbd> | Refresh slower or faster |
+| <kbd>?</kbd> | All keys |
 
-In a chat log, `↑` `↓` select tool calls, `enter` expands a group into one
-line per call and a call into its input and output, and `x` cycles all of
-them between collapsed, headlines and expanded. `End` follows live again.
+In a chat log: <kbd>enter</kbd> expands a group of tool calls into one line
+per call, and a call into its input and output; <kbd>x</kbd> cycles all of
+them; <kbd>End</kbd> follows live again.
+
+</details>
 
 ## Guardian
 
 The guardian watches memory pressure (and where it's heading) and CPU
-saturation, and steps in early:
+saturation, and steps in early. It is armed by default; <kbd>G</kbd> toggles
+it, and the interface turns green while it's armed, then yellow, orange and
+red as things get worse.
 
 | Level | When | What it does |
 | --- | --- | --- |
-| elevated | ≤ 20% free, kernel warning, or out of memory within 5 min at the current rate | Notifies you |
-| high | ≤ 12% free, or out of memory within 2 min | Deprioritizes the fastest-growing tool run |
-| critical | ≤ 6% free, kernel critical, or out of memory within 30 s | Pauses the fastest-growing tool run, or, if nothing is growing, the largest one |
+| Elevated | ≤ 20% free, kernel warning, or out of memory within 5 min at the current rate | Notifies you |
+| High | ≤ 12% free, or out of memory within 2 min | Deprioritizes the fastest-growing tool run |
+| Critical | ≤ 6% free, kernel critical, or out of memory within 30 s | Pauses the fastest-growing tool run, or the largest one if nothing grows |
 | CPU | ≥ 95% busy for 15 s, mostly agents | Deprioritizes the heaviest tool run |
 
 - A **tool run** is what an agent started, such as `bash -lc cargo build`
-  and everything under it. The agents themselves, desktop apps and the
-  terminal running ainspect are never touched.
-- Every alert names the processes driving memory, agent or not. When the
-  guardian doesn't act, it says why.
-- Everything is logged to `~/Library/Logs/ainspect/guardian.jsonl`
+  and everything below it. Agents themselves, desktop apps and the terminal
+  running ainspect are never touched.
+- Every alert names the processes driving memory, agent or not, and when the
+  guardian doesn't act it says why.
+- Everything goes to `~/Library/Logs/ainspect/guardian.jsonl`
   (`$XDG_STATE_HOME/ainspect/` on Linux) and can be undone from the guardian
-  view (`l`) or with `ainspect guardian restore`. Restored processes are left
-  alone for 10 minutes.
-- On macOS, deprioritizing uses the background policy, which throttles CPU,
-  disk and network and is fully reversible. On Linux it renices to 19, which
-  only root can undo.
-
-The interface turns green while the guardian is armed, then yellow, orange
-and red as things get worse.
+  view or with `ainspect guardian restore`.
+- Deprioritizing uses macOS's background policy, which is fully reversible.
+  On Linux it renices to 19, which only root can undo.
 
 ## How it works
 
-ainspect works out which chat each process belongs to from what the agents
-leave behind:
+<details>
+<summary>Attributing processes to chats</summary>
 
-- Claude Code keeps a registry of live sessions in `~/.claude/sessions`.
-- Both agents tag the tools they run with `CLAUDE_CODE_SESSION_ID` or
-  `CODEX_THREAD_ID`, which ainspect reads from the process environment.
-- Everything else follows the process tree. macOS hides the environment of
-  Apple's own binaries (`/bin/zsh`, `/usr/bin/make`…), so a shell joins the
-  chat found among its children; as a last resort a Codex tool run is matched
-  by working directory, and marked `◌`.
+Each harness tells ainspect how to recognise its sessions: the environment
+variable it sets on the commands it runs (`CODEX_THREAD_ID`,
+`PI_SESSION_ID`, …), its session registry or lock files, and its shared
+server or app processes. Everything else follows the process tree.
 
-Titles, models and token counts come from Claude's transcripts and Codex's
-state database, read-only. ainspect reads only those two environment
-variables from other processes, never sends anything over the network, and
-only acts on processes when you, or the armed guardian, ask it to.
+macOS hides the environment of Apple's own binaries (`/bin/zsh`,
+`/usr/bin/make`…), so a process whose environment can't be read joins the
+chat found among its children; a readable environment without the variable
+keeps your own shells out. As a last resort a tool run is matched to a
+session by working directory, and marked `◌`.
 
-### Other agents: plugins
+Titles, models, token counts and transcripts come from each harness's own
+files and databases, opened read-only. ainspect reads only the session
+variables from other processes' environments, sends nothing over the network,
+and acts on processes only when you, or the armed guardian, ask it to.
 
-Using a different harness, or your own? Write a small plugin, an
-executable named `ainspect-agent-<name>` that prints its sessions as JSON,
-and that agent gets everything Claude Code and Codex get. See
-**[docs/plugins.md](docs/plugins.md)** for the protocol and
-[`examples/plugins`](examples/plugins) for a working example;
-`ainspect agents` lists what ainspect has found.
+</details>
 
-### Platform support
+## Plugins
 
-macOS (Apple silicon and Intel) is the primary platform. Linux works for
+Using a harness ainspect doesn't know? Write a plugin: an executable named
+`ainspect-agent-<name>` that prints its sessions as JSON. That agent then gets
+everything the built-in ones do. See **[docs/plugins.md](docs/plugins.md)** for
+the protocol and [`examples/plugins`](examples/plugins) for a working example.
+
+## Platform support
+
+macOS (Apple silicon and Intel) is the primary platform. Linux supports
 everything except:
 
 | | macOS | Linux |
 | --- | --- | --- |
-| CPU, memory, disk | ✓ | ✓ |
 | Network per process | ✓ (`nettop`) | not yet |
 | IPC, P-core share | ✓ | not yet |
-| Pinning | efficiency cores only (no affinity API) | any CPUs |
+| Pinning | efficiency cores only | any CPUs |
 | Undoing deprioritize | ✓ | needs root |
-| Going to a desktop chat | ✓ | — |
+| Opening desktop chats | ✓ | — |
 
-## Development
+## Contributing
+
+Reports from people using the untested harnesses are the most valuable
+contribution right now. To work on ainspect:
 
 ```sh
-make check   # gofmt, go vet (macOS and Linux), tests
-make build   # ./bin/ainspect
-make linux   # cross-compile ./bin/ainspect-linux-amd64
+make check        # gofmt, go vet for macOS and Linux, tests
+make build        # ./bin/ainspect
+make screenshot   # regenerate docs/screenshot.svg
 ```
-
-Some tests read the live system (they skip themselves when there are no
-agents running); a few developer diagnostics run only with `AINSPECT_DIAG=1`.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+[Apache License 2.0](LICENSE)

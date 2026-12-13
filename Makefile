@@ -6,7 +6,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X $(PKG)/internal/cli.Version=$(VERSION)
 PREFIX  ?= $(HOME)/.local
 
-.PHONY: all build install uninstall test vet fmt check linux clean help
+.PHONY: all build install uninstall test vet fmt check linux screenshot clean help
 
 all: check build ## Check and build (default)
 
@@ -35,6 +35,9 @@ check: vet test ## Vet and test
 
 linux: ## Cross-compile a Linux amd64 binary (./bin/ainspect-linux-amd64)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BINARY)-linux-amd64 ./cmd/$(BINARY)
+
+screenshot: ## Regenerate docs/screenshot.svg from synthetic data
+	go run ./tools/screenshot > docs/screenshot.svg
 
 clean: ## Remove build output
 	rm -rf bin

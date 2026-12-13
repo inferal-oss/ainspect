@@ -510,6 +510,10 @@ func newGroup(o *owner) *Group {
 	return g
 }
 
+// OrderTreeForDemo exposes orderTree for synthetic snapshots (the README
+// screenshot generator).
+func OrderTreeForDemo(g *Group) { orderTree(g) }
+
 // orderTree sorts a group's processes depth-first by parentage.
 func orderTree(g *Group) {
 	in := make(map[int]*Proc, len(g.Procs))

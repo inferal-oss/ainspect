@@ -19,13 +19,18 @@ import (
 	"github.com/inferal-oss/ainspect/internal/theme"
 )
 
-// Default returns the built-in harnesses followed by discovered plugins,
-// once per process. Plugin colours are registered with the theme.
-var Default = sync.OnceValue(func() []harness.Harness {
-	hs := []harness.Harness{
+// Builtins returns the built-in harnesses, without looking for plugins.
+func Builtins() []harness.Harness {
+	return []harness.Harness{
 		claude.New(agents.ClaudeDir()), codex.New(agents.CodexDir()),
 		pi.New(), opencode.New(), qwen.New(), goose.New(), gemini.New(), antigravity.New(),
 	}
+}
+
+// Default returns the built-in harnesses and discovered plugins, once per
+// process, with their colours registered.
+var Default = sync.OnceValue(func() []harness.Harness {
+	hs := Builtins()
 	// A plugin named like a built-in harness replaces it, so a format
 	// change can be handled before ainspect catches up.
 	for _, p := range plugin.Default().Harnesses() {
@@ -39,10 +44,16 @@ var Default = sync.OnceValue(func() []harness.Harness {
 			hs = append(hs, p)
 		}
 	}
+	RegisterColors(hs)
+	return hs
+})
+
+// RegisterColors gives each harness that declares a colour (built-in
+// harnesses, and plugins through "color" in describe) that colour in the UI.
+func RegisterColors(hs []harness.Harness) {
 	for _, h := range hs {
 		if c, ok := h.(harness.Colored); ok && c.Color() != "" {
 			theme.SetAgentColor(h.Name(), c.Color())
 		}
 	}
-	return hs
-})
+}
