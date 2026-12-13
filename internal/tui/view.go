@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/yrashk/ainspect/internal/control"
 	"github.com/yrashk/ainspect/internal/format"
 	"github.com/yrashk/ainspect/internal/monitor"
 	"github.com/yrashk/ainspect/internal/theme"
@@ -168,8 +169,16 @@ func (m *model) topPanels(w, h int) string {
 
 type chatCols struct {
 	agentW, titleW, sparkW int
-	disk, net              bool
+	disk, net, sched       bool
 }
+
+// Scheduling columns: run-queue wait, instructions per cycle, P-core share.
+const (
+	wWait  = 7
+	wIPC   = 6
+	wPCore = 6
+	wSched = wWait + wIPC + wPCore
+)
 
 const (
 	wProcs = 6
@@ -183,9 +192,12 @@ const (
 )
 
 func (m *model) chatColumns(inner int) chatCols {
-	c := chatCols{agentW: wAgent, sparkW: 16, disk: true, net: m.snap.NetEnabled}
+	c := chatCols{agentW: wAgent, sparkW: 16, disk: !m.sched, net: m.snap.NetEnabled && !m.sched, sched: m.sched}
 	fixed := func() int {
 		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW
+		if c.sched {
+			n += wSched
+		}
 		if c.disk {
 			n += wRate
 		}
@@ -241,6 +253,11 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	addCol("PROCS", wProcs, true, "procs")
 	addCol("CPU%", wCPU, true, "cpu")
 	addCol("MEM", wMem, true, "mem")
+	if c.sched {
+		addCol("WAIT%", wWait, true, "")
+		addCol("IPC", wIPC, true, "")
+		addCol("P%", wPCore, true, "")
+	}
 	if c.disk {
 		addCol("DISK R/W", wRate, true, "disk")
 	}
@@ -318,6 +335,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		line += padLeft(fmt.Sprint(len(g.Procs)), wProcs)
 		line += gradStyle(g.CPUPct / 200).Render(padLeft(fmt.Sprintf("%.1f", g.CPUPct), wCPU))
 		line += memStyle(g.Mem).Render(padLeft(format.Bytes(float64(g.Mem)), wMem))
+		if c.sched {
+			line += m.schedCells(g.Sched, g.CPUPct)
+		}
 		if c.disk {
 			line += padLeft(format.RatePair(g.DiskReadRate, g.DiskWriteRate), wRate)
 		}
@@ -378,6 +398,9 @@ func (m *model) inlineProcRow(p *monitor.Proc, c chatCols) string {
 	} else {
 		line += gradStyle(p.CPUPct/200).Render(cpu) + memStyle(p.Mem).Render(mem)
 	}
+	if c.sched {
+		line += m.schedCells(p.Sched, p.CPUPct)
+	}
 	if c.disk {
 		line += styleDim.Render(padLeft(format.RatePair(p.DiskReadRate, p.DiskWriteRate), wRate))
 	}
@@ -397,18 +420,33 @@ func (m *model) detailPanel(w, y0, h int) string {
 	inner := boxInner(w)
 	body := m.chatInfo(g, inner)
 
-	const wPID, wThr = 8, 5
+	const wPID, wThr, wRateS, wCPUs = 8, 5, 8, 10
 	net := m.snap.NetEnabled
-	cmdW := inner - wPID - wCPU - wMem - wThr - wRate
+	// Trailing columns: I/O by default, scheduling with s.
+	var tailHdr string
+	tailW := wThr + wRate
 	if net {
-		cmdW -= wRate
+		tailW += wRate
 	}
-	cmdW = max(cmdW, 10)
-	hdr := padLeft("PID", wPID-1) + " " + fit("COMMAND", cmdW) + padLeft("CPU%", wCPU) + padLeft("MEM", wMem) +
-		padLeft("THR", wThr) + padLeft("DISK R/W", wRate)
-	if net {
-		hdr += padLeft("NET ↓/↑", wRate)
+	pinCol := false
+	if m.sched {
+		tailW = wSched + 2*wRateS
+		pinCol = control.CanPinCPUs
+		if pinCol {
+			tailW += wCPUs
+		}
+		tailHdr = padLeft("WAIT%", wWait) + padLeft("IPC", wIPC) + padLeft("P%", wPCore) + padLeft("CSW/s", wRateS) + padLeft("PGIN/s", wRateS)
+		if pinCol {
+			tailHdr += padLeft("CPUS", wCPUs)
+		}
+	} else {
+		tailHdr = padLeft("THR", wThr) + padLeft("DISK R/W", wRate)
+		if net {
+			tailHdr += padLeft("NET ↓/↑", wRate)
+		}
 	}
+	cmdW := max(inner-wPID-wCPU-wMem-tailW, 10)
+	hdr := padLeft("PID", wPID-1) + " " + fit("COMMAND", cmdW) + padLeft("CPU%", wCPU) + padLeft("MEM", wMem) + tailHdr
 	body = append(body, styleHeader.Render(hdr))
 
 	rows := h - 5
@@ -429,10 +467,18 @@ func (m *model) detailPanel(w, y0, h int) string {
 		if !p.Idle() {
 			nums = gradStyle(p.CPUPct/200).Render(cpu) + memStyle(p.Mem).Render(mem)
 		}
-		line := padLeft(fmt.Sprint(p.PID), wPID-1) + " " + fit(cmd, cmdW) + nums +
-			styleDim.Render(padLeft(fmt.Sprint(p.Threads), wThr)+padLeft(format.RatePair(p.DiskReadRate, p.DiskWriteRate), wRate))
-		if net {
-			line += styleDim.Render(padLeft(format.RatePair(p.NetInRate, p.NetOutRate), wRate))
+		line := padLeft(fmt.Sprint(p.PID), wPID-1) + " " + fit(cmd, cmdW) + nums
+		if m.sched {
+			line += m.schedCells(p.Sched, p.CPUPct) +
+				styleDim.Render(padLeft(rateCount(p.CSwRate), wRateS)+padLeft(rateCount(p.PageInRate), wRateS))
+			if pinCol {
+				line += styleText.Render(padLeft(dashIf(p.CPUs), wCPUs))
+			}
+		} else {
+			line += styleDim.Render(padLeft(fmt.Sprint(p.Threads), wThr) + padLeft(format.RatePair(p.DiskReadRate, p.DiskWriteRate), wRate))
+			if net {
+				line += styleDim.Render(padLeft(format.RatePair(p.NetInRate, p.NetOutRate), wRate))
+			}
 		}
 		if m.focus == focusProcs && i == m.procSel {
 			line = selectedRow(line, inner, true)
@@ -445,6 +491,9 @@ func (m *model) detailPanel(w, y0, h int) string {
 }
 
 func (m *model) footer(w int) string {
+	if m.prompt != nil {
+		return fit(" "+styleKey.Render(m.prompt.label)+m.prompt.value+"▏ "+styleDim.Render("enter apply · esc cancel"), w)
+	}
 	if m.filtering {
 		return fit(" "+styleKey.Render("/")+m.filter+"▏ "+styleDim.Render("enter apply · esc clear"), w)
 	}
@@ -466,7 +515,7 @@ func (m *model) footer(w int) string {
 		}
 	} else {
 		keys = []struct{ k, d string }{
-			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"o", "chat log / output"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
+			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"o", "chat log / output"}, {"s", "sched"}, {"a", "pin"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
 			{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
 			{"mouse", "click · dbl-click go · wheel"},
 		}
@@ -556,6 +605,9 @@ func (m *model) procName(p *monitor.Proc) string {
 	if p.Stopped {
 		return lipgloss.NewStyle().Foreground(colWarn).Bold(true).Render("⏸ " + p.Name)
 	}
+	if m.pins[keyOf(p)] || p.CPUs != "" {
+		return lipgloss.NewStyle().Foreground(theme.GuardElevated).Bold(true).Render("⚲ " + p.Name)
+	}
 	if iv := m.guard.InterventionFor(p); iv != nil && iv.Action == "deprioritize" {
 		return lipgloss.NewStyle().Foreground(theme.Codex).Bold(true).Render("↓ " + p.Name)
 	}
@@ -618,4 +670,46 @@ func shortID(id string) string {
 		return id[:8]
 	}
 	return id
+}
+
+// schedCells renders WAIT%, IPC and P-core share. Waiting is coloured by
+// how long a process waits for a core relative to how long it runs; IPC
+// turns red as it drops (stalls on memory).
+func (m *model) schedCells(s monitor.Sched, cpuPct float64) string {
+	caps := m.snap.SchedCaps
+	wait := padLeft(fmt.Sprintf("%.0f", s.WaitPct), wWait)
+	switch {
+	case s.WaitPct < 1:
+		wait = styleDim.Render(padLeft("-", wWait))
+	case s.Contended(cpuPct):
+		wait = gradStyle(1).Bold(true).Render(wait)
+	default:
+		wait = gradStyle(s.WaitPct / max(cpuPct, 1)).Render(wait)
+	}
+	ipc := styleDim.Render(padLeft("-", wIPC))
+	if caps.IPC && s.IPC > 0 && cpuPct >= 1 {
+		ipc = gradStyle(1 - (s.IPC-0.4)/2).Render(padLeft(fmt.Sprintf("%.2f", s.IPC), wIPC))
+	}
+	pc := styleDim.Render(padLeft("-", wPCore))
+	if caps.PCore && s.PCorePct >= 0 && cpuPct >= 1 {
+		pc = styleText.Render(padLeft(fmt.Sprintf("%.0f%%", s.PCorePct), wPCore))
+	}
+	return wait + ipc + pc
+}
+
+func rateCount(r float64) string {
+	switch {
+	case r < 1:
+		return "-"
+	case r < 1000:
+		return fmt.Sprintf("%.0f", r)
+	}
+	return fmt.Sprintf("%.1fk", r/1000)
+}
+
+func dashIf(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }

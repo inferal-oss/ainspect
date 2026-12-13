@@ -59,6 +59,9 @@ type model struct {
 	frozen bool
 
 	logv      *logView // bottom panel follows a chat log or process output
+	sched     bool     // scheduling columns instead of I/O
+	pins      map[pinKey]bool
+	prompt    *prompt // a one-line question in the footer (Linux CPU list)
 	guard     *guardian.Guardian
 	guardView bool           // the guardian view replaces chats and processes
 	ivSel     int            // selected intervention in the guardian view
@@ -228,6 +231,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	if m.prompt != nil {
+		return m, m.promptKey(msg)
+	}
 	if m.filtering {
 		switch k {
 		case "enter", "esc":
@@ -318,6 +324,15 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshView()
 	case "t":
 		m.tree = !m.tree
+	case "s":
+		m.sched = !m.sched
+		if m.sched {
+			m.notify(msgInfo, "Scheduling columns", "WAIT% time waiting for a core · IPC instructions per cycle (low = memory stalls) · P% share on performance cores · s for I/O")
+		} else {
+			m.notify(msgInfo, "I/O columns", "s for scheduling")
+		}
+	case "a":
+		return m, m.pinSelected()
 	case "o":
 		if g := m.selected(); g != nil {
 			if m.focus == focusProcs && m.procSel < len(g.Procs) {

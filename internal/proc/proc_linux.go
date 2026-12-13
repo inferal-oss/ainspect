@@ -40,6 +40,7 @@ type statFields struct {
 	ppid         int
 	tty          int64
 	stopped      bool
+	majflt       uint64
 	utime, stime uint64
 	startTicks   uint64
 	rssPages     uint64
@@ -68,6 +69,7 @@ func readStat(pid int) (statFields, error) {
 	if sf.tty == 0 {
 		sf.tty = -1
 	}
+	sf.majflt, _ = strconv.ParseUint(f[9], 10, 64)
 	sf.utime, _ = strconv.ParseUint(f[11], 10, 64)
 	sf.stime, _ = strconv.ParseUint(f[12], 10, 64)
 	sf.threads, _ = strconv.Atoi(f[17])
@@ -150,6 +152,30 @@ func ReadUsage(pid int) (Usage, error) {
 		Mem:     sf.rssPages * pageSize,
 		Threads: sf.threads,
 	}
+	u.PageIns = sf.majflt
+	// schedstat: time on CPU, time waiting on a run queue, timeslices (ns).
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/schedstat", pid)); err == nil {
+		if f := strings.Fields(string(b)); len(f) >= 2 {
+			w, _ := strconv.ParseUint(f[1], 10, 64)
+			u.RunWait = time.Duration(w)
+		}
+	}
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			k, v, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			n, _ := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			switch k {
+			case "voluntary_ctxt_switches":
+				u.CtxSwitches += n
+			case "nonvoluntary_ctxt_switches":
+				u.CtxSwitches += n
+				u.Involuntary = n
+			}
+		}
+	}
 	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/io", pid)); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			k, v, ok := strings.Cut(line, ": ")
@@ -167,3 +193,7 @@ func ReadUsage(pid int) (Usage, error) {
 	}
 	return u, nil
 }
+
+// Caps describes which scheduling counters ReadUsage fills in. Hardware
+// counters (IPC) need perf_event_open and are not collected yet.
+func Caps() SchedCaps { return SchedCaps{Invol: true} }

@@ -15,6 +15,7 @@ import (
 	"github.com/yrashk/ainspect/internal/netstat"
 	"github.com/yrashk/ainspect/internal/proc"
 	"github.com/yrashk/ainspect/internal/sys"
+	"github.com/yrashk/ainspect/internal/transcript"
 )
 
 // Group kinds.
@@ -40,7 +41,10 @@ type Proc struct {
 	DiskReadRate, DiskWriteRate float64 // bytes/s
 	NetIn, NetOut               uint64  // cumulative bytes
 	NetInRate, NetOutRate       float64 // bytes/s
-	Stopped                     bool    // suspended (SIGSTOP)
+	Sched
+	Stopped bool // suspended (SIGSTOP)
+	// CPUs is the CPU list a pinned process may run on (Linux), "" if any.
+	CPUs string
 }
 
 // Group aggregates the processes belonging to one chat, host or app.
@@ -80,6 +84,7 @@ type Group struct {
 	DiskReadRate          float64
 	DiskWriteRate         float64
 	NetInRate, NetOutRate float64
+	Sched
 }
 
 // Snapshot is the result of one sampling pass.
@@ -93,6 +98,7 @@ type Snapshot struct {
 	SysMem     sys.Memory
 	Pressure   sys.Pressure
 	NetEnabled bool
+	SchedCaps  proc.SchedCaps
 	NetErr     error `json:"-"`
 }
 
@@ -154,8 +160,9 @@ type Sampler struct {
 
 	details map[proc.Key]cachedDetails
 
-	claudeLast map[int]knownClaude    // last good registry entry per live process
-	recent     map[string]recentGroup // chats seen lately, for lingering
+	claudeLast map[int]knownClaude     // last good registry entry per live process
+	titles     map[string]*claudeTitle // per Claude session: transcript path and title
+	recent     map[string]recentGroup  // chats seen lately, for lingering
 	prev       map[proc.Key]prevSample
 	prevTime   time.Time
 	prevCPU    sys.CPUTimes
@@ -168,6 +175,7 @@ func NewSampler() *Sampler {
 		codex:      agents.NewCodexStore(agents.CodexDir()),
 		details:    map[proc.Key]cachedDetails{},
 		claudeLast: map[int]knownClaude{},
+		titles:     map[string]*claudeTitle{},
 		recent:     map[string]recentGroup{},
 		prev:       map[proc.Key]prevSample{},
 	}
@@ -192,7 +200,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	snap := &Snapshot{Time: now, NumCPU: runtime.NumCPU(), NetEnabled: netstat.Available()}
+	snap := &Snapshot{Time: now, NumCPU: runtime.NumCPU(), NetEnabled: netstat.Available(), SchedCaps: proc.Caps()}
 	if !s.prevTime.IsZero() {
 		snap.Interval = now.Sub(s.prevTime)
 	}
@@ -272,6 +280,9 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 			Exe: exeOf(d), Cmd: d.Command(in.Name), TTY: proc.TTYName(in.TTY),
 			Usage: u, Stopped: in.Stopped,
 		}
+		if cpus := proc.Affinity(pid); len(cpus) > 0 && len(cpus) < snap.NumCPU {
+			p.CPUs = formatCPUs(cpus)
+		}
 		if d != nil && d.Exe != "" {
 			p.Name = d.Base(in.Name)
 		}
@@ -292,6 +303,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 				p.NetInRate = rate(prev.net.In, nc.In, dt)
 				p.NetOutRate = rate(prev.net.Out, nc.Out, dt)
 			}
+			p.Sched = schedRates(prev.usage, u, dt)
 		}
 		newPrev[k] = prevSample{usage: u, net: nc, hasNet: hasNet}
 
@@ -319,6 +331,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		g.DiskWriteRate += p.DiskWriteRate
 		g.NetInRate += p.NetInRate
 		g.NetOutRate += p.NetOutRate
+		g.Sched.add(p.Sched)
 	}
 	s.prev = newPrev
 	s.prevTime = now
@@ -500,6 +513,16 @@ func (s *Sampler) newGroup(o *owner, claude map[int]*agents.ClaudeSession) *Grou
 		if cs != nil {
 			g.RootPID = cs.PID
 			g.Title = cs.Name
+			if cs.NameSource != "user" {
+				// The registry name is only derived from the directory; the
+				// transcript has the user's rename or the generated title.
+				if t := s.claudeTitle(cs.SessionID); t != "" {
+					g.Title = t
+				}
+			}
+			if t := s.titles[cs.SessionID]; t != nil {
+				g.Transcript = t.path
+			}
 			g.CWD = cs.CWD
 			g.Status = cs.Status
 			g.UpdatedAt = cs.UpdatedAt()
@@ -702,4 +725,56 @@ func (s *Sampler) inferByCWD(byPID map[int]*proc.Info, owners map[int]*owner) {
 		}
 		walk(r)
 	}
+}
+
+func formatCPUs(cpus []int) string {
+	var parts []string
+	for i := 0; i < len(cpus); {
+		j := i
+		for j+1 < len(cpus) && cpus[j+1] == cpus[j]+1 {
+			j++
+		}
+		if j > i {
+			parts = append(parts, itoa(cpus[i])+"-"+itoa(cpus[j]))
+		} else {
+			parts = append(parts, itoa(cpus[i]))
+		}
+		i = j + 1
+	}
+	return strings.Join(parts, ",")
+}
+
+type claudeTitle struct {
+	path    string
+	size    int64
+	title   string
+	checked time.Time
+}
+
+// claudeTitle returns a Claude session's best title from its transcript:
+// the user's latest rename, else the generated title. It is re-read only
+// when the transcript has grown, and at most every 10 seconds.
+func (s *Sampler) claudeTitle(sessionID string) string {
+	t := s.titles[sessionID]
+	if t == nil {
+		t = &claudeTitle{path: transcript.ClaudePath(s.claude, sessionID)}
+		s.titles[sessionID] = t
+	}
+	if t.path == "" || time.Since(t.checked) < 10*time.Second {
+		return t.title
+	}
+	t.checked = time.Now()
+	fi, err := os.Stat(t.path)
+	if err != nil || fi.Size() == t.size {
+		return t.title
+	}
+	t.size = fi.Size()
+	custom, ai := transcript.ClaudeTitles(t.path)
+	switch {
+	case custom != "":
+		t.title = custom
+	case ai != "":
+		t.title = ai
+	}
+	return t.title
 }

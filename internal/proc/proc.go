@@ -48,6 +48,22 @@ type Usage struct {
 	DiskRead  uint64        // bytes
 	DiskWrite uint64        // bytes
 	Threads   int
+
+	// Scheduling counters (cumulative). Zero where the platform has none.
+	RunWait      time.Duration // time runnable but waiting for a core
+	CtxSwitches  uint64        // context switches
+	Involuntary  uint64        // involuntary (preemptions), Linux only
+	PageIns      uint64        // pages read from disk (major faults)
+	Instructions uint64        // retired instructions (macOS)
+	Cycles       uint64        // CPU cycles (macOS)
+	PCoreCPU     time.Duration // CPU time on performance cores (macOS)
+}
+
+// Capabilities of the platform's scheduling counters.
+type SchedCaps struct {
+	IPC   bool // Instructions/Cycles available
+	PCore bool // PCoreCPU available
+	Invol bool // Involuntary available
 }
 
 // EnvKeys are the environment variables worth retaining; everything else is

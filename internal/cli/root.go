@@ -15,7 +15,7 @@ func Root() *cobra.Command {
 		SilenceErrors: false,
 	}
 	top := topCmd()
-	root.AddCommand(top, psCmd(), gotoCmd(), pauseCmd(), resumeCmd(), guardianCmd())
+	root.AddCommand(top, psCmd(), gotoCmd(), pauseCmd(), resumeCmd(), pinCmd(), unpinCmd(), guardianCmd())
 	root.RunE = top.RunE
 	root.Flags().AddFlagSet(top.Flags())
 	return root

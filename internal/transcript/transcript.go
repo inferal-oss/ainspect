@@ -161,3 +161,49 @@ func parseTime(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s)
 	return t
 }
+
+// ClaudeTitles returns the latest user-given title (from a rename) and the
+// latest generated title recorded in a Claude Code transcript. It reads
+// the file's tail, where both are rewritten every turn, and falls back to
+// the whole file when it is small.
+func ClaudeTitles(path string) (custom, ai string) {
+	f, err := tail.Open(path, 1<<20)
+	if err != nil {
+		return "", ""
+	}
+	scan := func(lines []string) {
+		for i := len(lines) - 1; i >= 0 && (custom == "" || ai == ""); i-- {
+			l := lines[i]
+			if !strings.Contains(l, `-title"`) {
+				continue
+			}
+			var e struct {
+				Type        string `json:"type"`
+				CustomTitle string `json:"customTitle"`
+				AITitle     string `json:"aiTitle"`
+			}
+			if json.Unmarshal([]byte(l), &e) != nil {
+				continue
+			}
+			switch {
+			case e.Type == "custom-title" && custom == "":
+				custom = e.CustomTitle
+			case e.Type == "ai-title" && ai == "":
+				ai = e.AITitle
+			}
+		}
+	}
+	scan(f.Lines())
+	for (custom == "" || ai == "") && !f.AtStart() {
+		before := len(f.Lines())
+		n, err := f.LoadEarlier(4 << 20)
+		if err != nil || (n == 0 && len(f.Lines()) == before) {
+			break
+		}
+		scan(f.Lines()[:n])
+		if len(f.Lines()) > 200000 {
+			break // don't read enormous transcripts end to end
+		}
+	}
+	return custom, ai
+}

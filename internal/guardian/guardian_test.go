@@ -7,6 +7,7 @@ import (
 
 	"github.com/yrashk/ainspect/internal/control"
 	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/yrashk/ainspect/internal/proc"
 	"github.com/yrashk/ainspect/internal/sys"
 )
 
@@ -48,13 +49,7 @@ func snapshot(sec int, freePct float64, rustcMem uint64, cpu float64) *monitor.S
 	start := t0.Add(-time.Hour)
 	p := func(pid, ppid, depth int, name string, mem uint64, cpu float64) *monitor.Proc {
 		return &monitor.Proc{PID: pid, PPID: ppid, Depth: depth, Name: name, Start: start, CPUPct: cpu,
-			Usage: struct {
-				CPU       time.Duration
-				Mem       uint64
-				DiskRead  uint64
-				DiskWrite uint64
-				Threads   int
-			}{Mem: mem}}
+			Usage: proc.Usage{Mem: mem}}
 	}
 	return &monitor.Snapshot{
 		Time:      t0.Add(time.Duration(sec) * time.Second),

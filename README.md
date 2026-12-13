@@ -12,6 +12,8 @@ ainspect ps --json  # for scripts
 ainspect goto <id-prefix | pid | title words>   # focus a chat's tab/window
 ainspect pause <chat | pid>    # SIGSTOP a chat, or a process and its subtree
 ainspect resume <chat | pid>   # SIGCONT it again
+ainspect pin <chat | pid> [--cpus 0-3]   # pin (macOS: to efficiency cores)
+ainspect unpin <chat | pid>
 ```
 
 Pausing stops parents before children (then sweeps once more for anything
@@ -83,6 +85,28 @@ its output when it is written to a file, or another log the process has
 open for writing. Output going into a pipe can't be read without taking it
 from the agent; the chat log shows it once the agent records it.
 
+## Scheduling and pinning
+
+`s` in `top` swaps the I/O columns for scheduling ones:
+
+* **WAIT%**: time spent runnable but waiting for a core (percent of one
+  core). Red when a process waits at least a third as long as it runs:
+  it is starved by contention.
+* **IPC**: instructions retired per cycle (macOS). Low IPC means stalls,
+  usually on memory and cache misses; true cache-miss counters need root.
+* **P%**: share of CPU time on performance cores (Apple silicon).
+* **CSW/s**, **PGIN/s**: context switches and pages read from disk.
+
+Linux reads run-queue wait from `/proc/<pid>/schedstat`; IPC needs
+`perf_event_open` and isn't collected yet.
+
+`a` pins the selected chat (or, in the process pane, a process and its
+children); `ainspect pin`/`unpin` do the same from the CLI. On Linux that is
+real CPU affinity on every thread (`--cpus 0-3`). macOS has no affinity API:
+the only steering is moving processes to the efficiency cores (the
+background policy), which is what pinning does there. You can't force a
+process onto the P-cores, but pinning its noisy neighbours frees them.
+
 ## Guardian
 
 Keeps runaway agent tool runs (builds, test suites, data jobs…) from freezing
@@ -117,7 +141,7 @@ log. Headless: `ainspect guardian` (`--watch` to only assess),
 
 `↑↓`/wheel select · `enter`/double-click go · `o` chat log / process output ·
 `t` inline process trees ·
-`tab` process pane · `z` pause/resume the chat (or, in the process pane, the
+`tab` process pane · `s` scheduling columns · `a` pin/unpin · `z` pause/resume the chat (or, in the process pane, the
 process and its subtree) · `←→`, `c m d n p r` or click a header to sort ·
 `f` freeze row order while values keep updating · `G` guardian · `l` guardian
 view · `/` filter · `h` hosts ·

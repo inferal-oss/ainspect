@@ -20,6 +20,7 @@ type ClaudeSession struct {
 	Entrypoint    string `json:"entrypoint"`
 	HostSessionID string `json:"hostSessionId"`
 	Name          string `json:"name"`
+	NameSource    string `json:"nameSource"` // "user" when the user named it
 	Status        string `json:"status"`
 	UpdatedAtMS   int64  `json:"updatedAt"`
 }
