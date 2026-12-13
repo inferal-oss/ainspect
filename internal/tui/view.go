@@ -466,7 +466,7 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		right = append(right, styleKey.Render("by project"))
 	}
 	if m.frozen {
-		right = append(right, lipgloss.NewStyle().Foreground(colWarn).Render("order frozen"))
+		right = append(right, styleDim.Render("order frozen"))
 	}
 	right = append(right, styleDim.Render("sort ")+styleKey.Render(m.opts.Sort))
 	return box(title, strings.Join(right, "  "), body, w, h, m.focus == focusChats)

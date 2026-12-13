@@ -69,6 +69,8 @@ type model struct {
 	pinned        bool // the user picked a row; until then follow the top one
 
 	// frozen keeps rows in their current order while values keep updating.
+	// It is the default: picking a chat freezes it too, so a selection
+	// never moves under the user.
 	frozen bool
 
 	logv      *logView // bottom panel follows a chat log or process output
@@ -132,6 +134,10 @@ func Run(ctx context.Context, opts Options) error {
 		ctx:     ctx,
 		sampler: monitor.NewSampler(),
 		opts:    opts,
+		// The order is locked from the start: a list that rearranges
+		// itself every second is hard to navigate. f hands the order
+		// back to the sort.
+		frozen:  true,
 		history: map[string][]float64{},
 		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
 	}
@@ -650,9 +656,10 @@ type viewMode struct {
 	sort      string
 }
 
-// freezeForSelection locks the row order when the user picks a chat, so
-// the selection stops moving under them as usage fluctuates. f unfreezes;
-// new chats still slot in by rank.
+// freezeForSelection locks the row order when the user picks a chat. The
+// order is frozen by default; this re-freezes it after f handed it back to
+// the sort, so engaging with a chat stops it moving under them. New chats
+// still slot in by rank.
 func (m *model) freezeForSelection() {
 	if !m.frozen {
 		m.frozen = true
