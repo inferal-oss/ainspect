@@ -26,6 +26,9 @@ type layout struct {
 	procsTop, procsBottom int
 	procsDataY            int
 	procRows              []int // process index per visible data line
+
+	ivDataY, ivRows, ivOffset int // guardian view: intervention rows
+	logTop                    int // guardian view: first line of the event log
 }
 
 type rowRef struct {
@@ -50,6 +53,9 @@ func (m *model) View() tea.View {
 
 func (m *model) render() string {
 	m.lay = layout{}
+	if m.guard != nil {
+		m.applyAccent()
+	}
 	if m.width == 0 {
 		return ""
 	}
@@ -68,6 +74,10 @@ func (m *model) render() string {
 	if avail >= 24 {
 		topH = min(max(avail/4, 6), 10)
 	}
+	banner := m.guardianBanner(w)
+	if banner != "" {
+		avail--
+	}
 	rest := avail - topH
 	detailH := 0
 	if rest >= 14 {
@@ -79,9 +89,18 @@ func (m *model) render() string {
 	if topH > 0 {
 		parts = append(parts, m.topPanels(w, topH))
 	}
-	parts = append(parts, m.chatsPanel(w, topH, chatsH))
-	if detailH > 0 {
-		parts = append(parts, m.detailPanel(w, topH+chatsH, detailH))
+	y := topH
+	if banner != "" {
+		parts = append(parts, banner)
+		y++
+	}
+	if m.guardView {
+		parts = append(parts, m.guardianPanel(w, y, rest))
+	} else {
+		parts = append(parts, m.chatsPanel(w, y, chatsH))
+		if detailH > 0 {
+			parts = append(parts, m.detailPanel(w, y+chatsH, detailH))
+		}
 	}
 	parts = append(parts, m.footer(w))
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
@@ -126,7 +145,7 @@ func (m *model) topPanels(w, h int) string {
 		styleText.Render("agents ") + meter(frac(tot.Mem, s.SysMem.Total), barW) + padLeft(format.Bytes(float64(tot.Mem)), 10),
 		styleText.Render("system ") + meter(frac(s.SysMem.Used, s.SysMem.Total), barW) + padLeft(format.Bytes(float64(s.SysMem.Used)), 10),
 		styleDim.Render(fmt.Sprintf("of %s · %d threads", format.Bytes(float64(s.SysMem.Total)), tot.Threads)),
-		"",
+		m.pressureLine(),
 		styleText.Render("disk ") + styleDim.Render("r ") + padLeft(format.Rate(tot.DiskReadRate), 10) +
 			styleDim.Render("   w ") + padLeft(format.Rate(tot.DiskWriteRate), 10),
 	}
@@ -342,7 +361,7 @@ func (m *model) chatsPanel(w, y0, h int) string {
 // inlineProcRow renders a process under its chat in tree mode, aligned with
 // the chat columns.
 func (m *model) inlineProcRow(p *monitor.Proc, c chatCols) string {
-	name := styleDim.Render(p.Tree) + procName(p) + styleDim.Render(p.Args())
+	name := styleDim.Render(p.Tree) + m.procName(p) + styleDim.Render(p.Args())
 	pre := strings.Repeat(" ", wMark) + styleDim.Render(fit(fmt.Sprint(p.PID), c.agentW))
 	line := pre + fit(name, c.titleW+c.sparkW) + padLeft("", wProcs)
 	cpu := padLeft(fmt.Sprintf("%.1f", p.CPUPct), wCPU)
@@ -418,7 +437,7 @@ func (m *model) detailPanel(w, y0, h int) string {
 	for i := m.procOffset; i < len(g.Procs) && i < m.procOffset+rows; i++ {
 		p := g.Procs[i]
 		m.lay.procRows = append(m.lay.procRows, i)
-		cmd := styleDim.Render(p.Tree) + procName(p) + styleDim.Render(p.Args())
+		cmd := styleDim.Render(p.Tree) + m.procName(p) + styleDim.Render(p.Args())
 		cpu := padLeft(fmt.Sprintf("%.1f", p.CPUPct), wCPU)
 		mem := padLeft(format.Bytes(float64(p.Mem)), wMem)
 		nums := styleDim.Render(cpu + mem)
@@ -451,10 +470,18 @@ func (m *model) footer(w int) string {
 	if m.filtering {
 		return fit(" "+styleKey.Render("/")+m.filter+"▏ "+styleDim.Render("enter apply · esc clear"), w)
 	}
-	keys := []struct{ k, d string }{
-		{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"},
-		{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
-		{"mouse", "click · dbl-click go · wheel"},
+	keys := []struct{ k, d string }{}
+	if m.guardView {
+		keys = []struct{ k, d string }{
+			{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"pgup/pgdn", "scroll log"},
+			{"G", "guardian on/off"}, {"l/esc", "back"}, {"q", "quit"},
+		}
+	} else {
+		keys = []struct{ k, d string }{
+			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
+			{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
+			{"mouse", "click · dbl-click go · wheel"},
+		}
 	}
 	var b strings.Builder
 	b.WriteString(" ")
@@ -534,9 +561,12 @@ func desktopName(agent string) string {
 	return "Codex Desktop"
 }
 
-func procName(p *monitor.Proc) string {
+func (m *model) procName(p *monitor.Proc) string {
 	if p.Stopped {
 		return lipgloss.NewStyle().Foreground(colWarn).Bold(true).Render("⏸ " + p.Name)
+	}
+	if iv := m.guard.InterventionFor(p); iv != nil && iv.Action == "deprioritize" {
+		return lipgloss.NewStyle().Foreground(theme.Codex).Bold(true).Render("↓ " + p.Name)
 	}
 	return styleText.Render(p.Name)
 }

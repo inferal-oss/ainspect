@@ -44,7 +44,7 @@ func Targets(g *monitor.Group, pid int) []int {
 // children mid-way, then sweeps once more for descendants that appeared in
 // the meantime. It returns how many processes were stopped.
 func Pause(pids []int) (int, error) {
-	protected := protectedPIDs()
+	protected := ProtectedPIDs()
 	stopped := map[int]bool{}
 	var errs []error
 	stop := func(pid int) {
@@ -126,9 +126,9 @@ func descendants(roots map[int]bool) []int {
 	return out
 }
 
-// protectedPIDs is ainspect itself and its ancestors: stopping any of them
+// ProtectedPIDs is ainspect itself and its ancestors: stopping any of them
 // would freeze the terminal running ainspect.
-func protectedPIDs() map[int]bool {
+func ProtectedPIDs() map[int]bool {
 	out := map[int]bool{os.Getpid(): true}
 	infos, err := proc.List()
 	if err != nil {

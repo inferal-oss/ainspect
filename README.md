@@ -55,10 +55,41 @@ app-server is shared.
 
 macOS asks once for permission to automate your terminal.
 
+## Guardian
+
+Keeps runaway agent tool runs (builds, test suites, data jobs…) from freezing
+the machine. It watches the kernel's memory pressure and free-memory trend,
+plus CPU saturation, and steps in while the machine is still usable:
+
+| level | when | action |
+|-|-|-|
+| elevated | ≤20% free, kernel "warn", or exhaustion forecast < 5m | notify |
+| high | ≤12% free or forecast < 2m | deprioritize the fastest-growing tool run |
+| critical | ≤6% free, kernel "critical", or forecast < 30s | pause the fastest-growing tool run |
+| CPU | ≥95% busy for 15s, agents using ≥ half the machine | deprioritize the heaviest tool run |
+
+* A *tool run* is the subtree an agent started (e.g. `bash -lc cargo build`
+  and everything under it). Agents themselves, desktop apps and ainspect's
+  own terminal are never touched.
+* Deprioritizing uses macOS's background policy (throttles CPU, disk and
+  network; fully reversible). On Linux it renices to 19, which only root can
+  undo.
+* At most one action every 5s; restored processes are left alone for 10m.
+* Every step goes to `~/Library/Logs/ainspect/guardian.jsonl`
+  (`$XDG_STATE_HOME/ainspect/` on Linux), which is also how a later run knows
+  what to restore.
+
+In `top`: `G` arms it (or start with `top -G`); the UI turns green while armed
+and shifts to yellow, orange and red as things get worse. `l` opens the
+guardian view: active interventions (`r` restore, `R` restore all) and the
+log. Headless: `ainspect guardian` (`--watch` to only assess),
+`ainspect guardian log`, `ainspect guardian restore <id|pid>|--all`.
+
 ## top keys
 
 `↑↓`/wheel select · `enter`/double-click go · `t` inline process trees ·
 `tab` process pane · `z` pause/resume the chat (or, in the process pane, the
 process and its subtree) · `←→`, `c m d n p r` or click a header to sort ·
-`f` freeze row order while values keep updating · `/` filter · `h` hosts ·
+`f` freeze row order while values keep updating · `G` guardian · `l` guardian
+view · `/` filter · `h` hosts ·
 `+`/`-` interval · `space` pause refreshing · `q` quit

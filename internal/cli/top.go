@@ -26,5 +26,6 @@ conversation in Claude Desktop / Codex Desktop.`,
 	cmd.Flags().DurationVarP(&opts.Interval, "interval", "i", time.Second, "refresh interval")
 	cmd.Flags().StringVarP(&opts.Sort, "sort", "s", "cpu", "initial sort: cpu, mem, disk, net, procs, recent")
 	cmd.Flags().BoolVar(&opts.ShowHosts, "hosts", true, "show shared hosts (codex app-server) and desktop apps")
+	cmd.Flags().BoolVarP(&opts.Guardian, "guardian", "G", false, "start with guardian countermeasures on (toggle with G)")
 	return cmd
 }

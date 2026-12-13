@@ -32,6 +32,7 @@ static int ainspect_mem_used(unsigned long long *used) {
 import "C"
 
 import (
+	"encoding/binary"
 	"errors"
 
 	"golang.org/x/sys/unix"
@@ -55,4 +56,31 @@ func ReadMemory() (Memory, error) {
 		return Memory{}, errors.New("host_statistics64 failed")
 	}
 	return Memory{Total: total, Used: uint64(used)}, nil
+}
+
+// ReadPressure reads the kernel's memorystatus figures, the same ones
+// memory_pressure(1) and Activity Monitor's pressure graph are based on.
+func ReadPressure() (Pressure, error) {
+	var p Pressure
+	lvl, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
+	if err != nil {
+		return p, err
+	}
+	switch {
+	case lvl >= 4:
+		p.Level = PressureCritical
+	case lvl >= 2:
+		p.Level = PressureWarn
+	}
+	free, err := unix.SysctlUint32("kern.memorystatus_level")
+	if err != nil {
+		return p, err
+	}
+	p.FreePct = float64(free)
+	// struct xsw_usage { u_int64_t total, avail, used; u_int32_t pagesize; boolean_t encrypted; }
+	if b, err := unix.SysctlRaw("vm.swapusage"); err == nil && len(b) >= 24 {
+		p.SwapTotal = binary.LittleEndian.Uint64(b[0:8])
+		p.SwapUsed = binary.LittleEndian.Uint64(b[16:24])
+	}
+	return p, nil
 }

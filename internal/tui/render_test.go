@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/yrashk/ainspect/internal/guardian"
 	"github.com/yrashk/ainspect/internal/monitor"
 )
 
@@ -16,7 +17,7 @@ import (
 // that every line fills the width exactly and the frame fits the height.
 func TestRenderFits(t *testing.T) {
 	ctx := context.Background()
-	m := &model{ctx: ctx, sampler: monitor.NewSampler(), opts: Options{Interval: time.Second, Sort: "cpu", ShowHosts: true}, history: map[string][]float64{}}
+	m := &model{ctx: ctx, sampler: monitor.NewSampler(), opts: Options{Interval: time.Second, Sort: "cpu", ShowHosts: true}, history: map[string][]float64{}, guard: guardian.New(guardian.DefaultPolicy(), guardian.System{}, nil)}
 	for range 2 {
 		snap, err := m.sampler.Sample(ctx)
 		if err != nil {
@@ -25,8 +26,10 @@ func TestRenderFits(t *testing.T) {
 		m.ingest(snap)
 		time.Sleep(200 * time.Millisecond)
 	}
-	for _, tree := range []bool{false, true} {
+	for _, view := range []int{0, 1, 2} {
+		tree := view == 1
 		m.tree = tree
+		m.guardView = view == 2
 		for _, sz := range [][2]int{{200, 50}, {160, 44}, {120, 40}, {80, 24}, {60, 15}} {
 			m.width, m.height = sz[0], sz[1]
 			out := m.render()

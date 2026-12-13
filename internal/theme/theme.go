@@ -24,6 +24,21 @@ var (
 	Err    = lipgloss.Color("#bf616a")
 )
 
+// Guardian accents: armed and calm, then rising severity.
+var (
+	GuardArmed    = lipgloss.Color("#7fd18b")
+	GuardElevated = lipgloss.Color("#e5c06b")
+	GuardHigh     = lipgloss.Color("#e8894a")
+	GuardCritical = lipgloss.Color("#e0525a")
+)
+
+// Blend mixes a toward b by t in [0,1].
+func Blend(a, b color.Color, t float64) color.Color {
+	ca, _ := colorful.MakeColor(a)
+	cb, _ := colorful.MakeColor(b)
+	return lipgloss.Color(ca.BlendLab(cb, t).Clamped().Hex())
+}
+
 var gradStops = []string{"#50c878", "#a3be8c", "#ebcb8b", "#d08770", "#bf616a"}
 
 const gradSteps = 32

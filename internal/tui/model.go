@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/yrashk/ainspect/internal/control"
+	"github.com/yrashk/ainspect/internal/guardian"
 	"github.com/yrashk/ainspect/internal/jump"
 	"github.com/yrashk/ainspect/internal/monitor"
 )
@@ -21,6 +22,8 @@ type Options struct {
 	Interval  time.Duration
 	Sort      string
 	ShowHosts bool
+	// Guardian starts with countermeasures enabled.
+	Guardian bool
 }
 
 const historyLen = 240
@@ -54,9 +57,14 @@ type model struct {
 
 	// frozen keeps rows in their current order while values keep updating.
 	frozen bool
-	order  map[string]int // row position by group key, from the last refresh
-	resort bool           // re-sort once even though frozen
-	lay    layout
+
+	guard     *guardian.Guardian
+	guardView bool           // the guardian view replaces chats and processes
+	ivSel     int            // selected intervention in the guardian view
+	logOffset int            // scroll position of the guardian event log
+	order     map[string]int // row position by group key, from the last refresh
+	resort    bool           // re-sort once even though frozen
+	lay       layout
 
 	lastClickKey string
 	lastClickAt  time.Time
@@ -101,6 +109,10 @@ func Run(ctx context.Context, opts Options) error {
 		sampler: monitor.NewSampler(),
 		opts:    opts,
 		history: map[string][]float64{},
+		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
+	}
+	if opts.Guardian {
+		m.guard.SetAct(true)
 	}
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
@@ -173,6 +185,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.MouseWheelDown:
 			d = 1
 		}
+		if m.guardView {
+			if mo.Y >= m.lay.logTop {
+				m.logOffset = max(m.logOffset+d, 0)
+			} else {
+				m.moveIntervention(d)
+			}
+			return m, nil
+		}
 		if m.inProcs(mo.Y) {
 			m.focus = focusProcs
 		} else if m.inChats(mo.Y) {
@@ -215,9 +235,25 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.guardView {
+		if handled := m.guardKey(k); handled {
+			return m, nil
+		}
+	}
 	switch k {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	case "G":
+		on := !m.guard.Act
+		m.guard.SetAct(on)
+		if on {
+			m.setStatus("guardian on: runaway agent tool runs will be deprioritized, then paused", false)
+		} else {
+			m.setStatus("guardian off: watching only", false)
+		}
+	case "l":
+		m.guardView = !m.guardView
+		m.ivSel, m.logOffset = 0, 0
 	case "up", "k":
 		m.move(-1)
 	case "down", "j":
@@ -347,6 +383,12 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		m.refreshView()
 		return
 	}
+	for _, e := range m.guard.Observe(s) {
+		switch e.Kind {
+		case guardian.EventPause, guardian.EventDeprioritize:
+			m.setStatus("guardian: "+e.Message, false)
+		}
+	}
 	seen := map[string]bool{}
 	var total float64
 	for _, g := range s.Groups {
@@ -446,6 +488,12 @@ func (m *model) inProcs(y int) bool {
 // click handles a left click: header cells sort, rows select, and a second
 // click on the same chat goes to it.
 func (m *model) click(x, y int) tea.Cmd {
+	if m.guardView {
+		if i := y - m.lay.ivDataY; i >= 0 && i < m.lay.ivRows {
+			m.ivSel = i + m.lay.ivOffset
+		}
+		return nil
+	}
 	switch {
 	case y == m.lay.chatsHeaderY:
 		for _, c := range m.lay.sortCols {

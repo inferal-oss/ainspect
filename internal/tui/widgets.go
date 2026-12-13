@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image/color"
 	"math"
 	"strings"
 
@@ -197,4 +198,18 @@ func meter(f float64, w int) string {
 		}
 	}
 	return b.String()
+}
+
+// setAccent recolours the UI accent: focused borders, headers, key hints and
+// the selection bar. When tint is set, unfocused borders take a muted shade
+// of it too, so the whole screen reads as the accent at a glance.
+func setAccent(c color.Color, tint bool) {
+	colBorderHi = c
+	styleHeader = lipgloss.NewStyle().Foreground(c).Bold(true)
+	styleKey = lipgloss.NewStyle().Foreground(c).Bold(true)
+	styleSelected = lipgloss.NewStyle().Background(c).Foreground(lipgloss.Color("#1b1f27")).Bold(true)
+	colBorder = theme.Border
+	if tint {
+		colBorder = theme.Blend(theme.Border, c, 0.5)
+	}
 }

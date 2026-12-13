@@ -82,6 +82,7 @@ type Snapshot struct {
 	NumCPU     int
 	SysCPUPct  float64 // whole machine, 0..100
 	SysMem     sys.Memory
+	Pressure   sys.Pressure
 	NetEnabled bool
 	NetErr     error `json:"-"`
 }
@@ -295,6 +296,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		s.prevCPU = c
 	}
 	snap.SysMem, _ = sys.ReadMemory()
+	snap.Pressure, _ = sys.ReadPressure()
 	return snap, nil
 }
 
