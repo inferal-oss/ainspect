@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/yrashk/ainspect/internal/control"
 	"github.com/yrashk/ainspect/internal/format"
@@ -102,7 +103,9 @@ func (m *model) render() string {
 		parts = append(parts, banner)
 		y++
 	}
-	if m.guardView {
+	if m.helpView {
+		parts = append(parts, m.helpPanel(w, rest))
+	} else if m.guardView {
 		parts = append(parts, m.guardianPanel(w, y, rest))
 	} else {
 		parts = append(parts, m.chatsPanel(w, y, chatsH))
@@ -512,33 +515,42 @@ func (m *model) footer(w int) string {
 	if m.filtering {
 		return fit(" "+styleKey.Render("/")+m.filter+"▏ "+styleDim.Render("enter apply · esc clear"), w)
 	}
-	keys := []struct{ k, d string }{}
-	if m.logv != nil && !m.guardView {
-		keys = []struct{ k, d string }{
-			{"↑↓/wheel", "scroll"}, {"pgup/pgdn", "page"}, {"home", "earliest"}, {"End/F", "follow"},
-			{"tab", "chats"}, {"o", "other chat"}, {"esc", "close"}, {"q", "quit"},
-		}
-		if m.logv.tr != nil {
-			keys = append([]struct{ k, d string }{
-				{"↑↓", "select"}, {"enter/→", "expand"}, {"←", "collapse"}, {"x", "expand all"},
-			}, keys[1:]...)
-		}
-	} else if m.guardView {
-		keys = []struct{ k, d string }{
-			{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"pgup/pgdn", "scroll log"},
-			{"G", "guardian on/off"}, {"l/esc", "back"}, {"q", "quit"},
-		}
-	} else {
-		keys = []struct{ k, d string }{
-			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "subagents"}, {"o", "chat log / output"}, {"s", "sched"}, {"P", "by project"}, {"a", "pin"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
-			{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
-			{"mouse", "click · dbl-click go · wheel"},
-		}
+	// The most useful keys for the current view, as many as fit; the full
+	// list is behind ?.
+	var keys []keyHint
+	switch {
+	case m.helpView:
+		keys = []keyHint{{"?/esc", "close help"}}
+	case m.logv != nil && !m.guardView && m.logv.tr != nil:
+		keys = []keyHint{{"↑↓", "select"}, {"enter/→", "expand"}, {"←", "collapse"}, {"x", "expand all"},
+			{"End/F", "follow"}, {"pgup/pgdn", "page"}, {"esc", "close"}}
+	case m.logv != nil && !m.guardView:
+		keys = []keyHint{{"↑↓", "scroll"}, {"End/F", "follow"}, {"pgup/pgdn", "page"}, {"esc", "close"}}
+	case m.guardView:
+		keys = []keyHint{{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"G", "on/off"}, {"l/esc", "back"}}
+	default:
+		keys = []keyHint{{"↑↓", "select"}, {"enter", "go to"}, {"o", "log"}, {"t", "subagents"}, {"z", "pause"},
+			{"G", "guardian"}, {"/", "filter"}, {"tab", "procs"}, {"s", "sched"}, {"P", "projects"}, {"a", "pin"}, {"f", "freeze"}}
+	}
+	tail := []keyHint{{"?", "help"}, {"q", "quit"}}
+	render := func(k keyHint) string { return styleKey.Render(k.k) + " " + styleDim.Render(k.d) + "  " }
+	tailW := 0
+	for _, k := range tail {
+		tailW += ansi.StringWidth(render(k))
 	}
 	var b strings.Builder
 	b.WriteString(" ")
-	for _, kd := range keys {
-		b.WriteString(styleKey.Render(kd.k) + " " + styleDim.Render(kd.d) + "  ")
+	used := 1
+	for _, k := range keys {
+		r := render(k)
+		if used+ansi.StringWidth(r)+tailW > w {
+			break
+		}
+		b.WriteString(r)
+		used += ansi.StringWidth(r)
+	}
+	for _, k := range tail {
+		b.WriteString(render(k))
 	}
 	if m.err != nil {
 		b.WriteString(lipgloss.NewStyle().Foreground(colErr).Render(m.err.Error()))
@@ -820,4 +832,62 @@ func (m *model) subagentRow(g *monitor.Group, j int, c chatCols) string {
 		state = lipgloss.NewStyle().Foreground(colOK).Render(padLeft("running", wState))
 	}
 	return line + state + styleDim.Render(padLeft(format.Ago(sa.UpdatedAt, m.snap.Time), wSeen))
+}
+
+type keyHint struct{ k, d string }
+
+// helpSections is the full key reference shown by ?.
+var helpSections = []struct {
+	title string
+	keys  []keyHint
+}{
+	{"Chats", []keyHint{
+		{"↑↓ pgup pgdn home end", "select (mouse: click, wheel)"},
+		{"enter · double-click", "go to the chat: its terminal tab or desktop window"},
+		{"o", "follow the chat's log; in the process pane, the process's output"},
+		{"t", "show subagents under their chats"},
+		{"tab", "switch between chats and the process pane"},
+		{"/", "filter by title, directory, id, agent or model"},
+		{"h", "show or hide shared hosts and desktop apps"},
+		{"P", "group chats by project"},
+	}},
+	{"Sorting", []keyHint{
+		{"←→ · click a header", "change sort column"},
+		{"c m d n p r", "sort by cpu, memory, disk, network, processes, recent"},
+		{"f", "freeze row order while values keep updating"},
+	}},
+	{"Actions", []keyHint{
+		{"z", "pause/resume the chat (process pane: the process and its children)"},
+		{"a", "pin/unpin (macOS: to efficiency cores; Linux: to CPUs)"},
+		{"s", "scheduling columns: run-queue wait, IPC, P-core share"},
+	}},
+	{"Guardian", []keyHint{
+		{"G", "arm/disarm: deprioritize then pause runaway agent tool runs"},
+		{"l", "guardian view: interventions (r restore, R all) and log"},
+	}},
+	{"Chat log", []keyHint{
+		{"↑↓ enter → ←", "select, expand, collapse tool calls"},
+		{"x", "cycle tool calls: collapsed, headlines, expanded"},
+		{"End F", "follow live"},
+	}},
+	{"Display", []keyHint{
+		{"+ -", "refresh slower/faster"},
+		{"space", "pause refreshing"},
+		{"q ctrl+c", "quit"},
+	}},
+}
+
+func (m *model) helpPanel(w, h int) string {
+	var body []string
+	keyW := 24
+	for i, sec := range helpSections {
+		if i > 0 {
+			body = append(body, "")
+		}
+		body = append(body, styleHeader.Render(sec.title))
+		for _, k := range sec.keys {
+			body = append(body, "  "+styleKey.Render(fit(k.k, keyW))+styleText.Render(k.d))
+		}
+	}
+	return box("keys", styleDim.Render("? or esc to close"), body, w, h, true)
 }

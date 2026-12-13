@@ -63,6 +63,7 @@ type model struct {
 	logv      *logView // bottom panel follows a chat log or process output
 	sched     bool     // scheduling columns instead of I/O
 	byProject bool     // group chats under their projects
+	helpView  bool     // the key reference replaces chats and processes
 	pins      map[pinKey]bool
 	prompt    *prompt // a one-line question in the footer (Linux CPU list)
 	guard     *guardian.Guardian
@@ -260,6 +261,19 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.helpView {
+		switch k {
+		case "?", "esc":
+			m.helpView = false
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		}
+		return m, nil
+	}
+	if k == "?" {
+		m.helpView = true
+		return m, nil
+	}
 	if m.guardView {
 		if handled := m.guardKey(k); handled {
 			return m, nil

@@ -98,6 +98,10 @@ type Snapshot struct {
 	Time     time.Time
 	Interval time.Duration // since the previous sample; 0 on the first
 	Groups   []*Group
+	// Others are the largest processes of this user that belong to no
+	// agent, so a memory emergency can name its cause even when it isn't
+	// an agent.
+	Others []*Proc
 
 	NumCPU     int
 	SysCPUPct  float64 // whole machine, 0..100
@@ -343,6 +347,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		g.NetOutRate += p.NetOutRate
 		g.Sched.add(p.Sched)
 	}
+	snap.Others = s.others(infos, owners, detailsOf, newPrev, dt)
 	s.prev = newPrev
 	s.prevTime = now
 
@@ -800,4 +805,40 @@ func (s *Sampler) project(cwd string) Project {
 	p := resolveProject(cwd)
 	s.projects[cwd] = p
 	return p
+}
+
+const maxOthers = 20
+
+// others reads the user's processes that no agent owns and keeps the
+// largest by memory. Reading usage for every process costs a few ms.
+func (s *Sampler) others(infos []proc.Info, owners map[int]*owner, detailsOf func(*proc.Info) *proc.Details, newPrev map[proc.Key]prevSample, dt float64) []*Proc {
+	self := os.Getpid()
+	var out []*Proc
+	for i := range infos {
+		in := &infos[i]
+		if in.UID != s.uid || owners[in.PID] != nil || in.PID == self {
+			continue
+		}
+		u, err := proc.ReadUsage(in.PID)
+		if err != nil {
+			continue
+		}
+		p := &Proc{PID: in.PID, PPID: in.PPID, Name: in.Name, Start: in.Start, Usage: u, Stopped: in.Stopped}
+		k := in.Key()
+		if prev, ok := s.prev[k]; ok && dt > 0 {
+			p.CPUPct = 100 * (u.CPU - prev.usage.CPU).Seconds() / dt
+		}
+		newPrev[k] = prevSample{usage: u}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Mem > out[j].Mem })
+	if len(out) > maxOthers {
+		out = out[:maxOthers]
+	}
+	for _, p := range out {
+		if d := detailsOf(&proc.Info{PID: p.PID, Start: p.Start}); d != nil && d.Exe != "" {
+			p.Exe, p.Name = d.Exe, d.Base(p.Name)
+		}
+	}
+	return out
 }

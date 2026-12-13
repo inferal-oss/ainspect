@@ -7,6 +7,7 @@ package guardian
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/yrashk/ainspect/internal/control"
@@ -98,6 +99,7 @@ const (
 	EventPause        = "pause"
 	EventRestore      = "restore"
 	EventEnded        = "ended"
+	EventRecovered    = "recovered"
 	EventError        = "error"
 )
 
@@ -108,6 +110,7 @@ type Event struct {
 	Level        string        `json:"level,omitempty"`
 	Message      string        `json:"msg"`
 	Intervention *Intervention `json:"intervention,omitempty"`
+	Offenders    []Offender    `json:"offenders,omitempty"`
 	Err          string        `json:"err,omitempty"`
 }
 
@@ -120,6 +123,8 @@ type Status struct {
 	SwapUsed uint64
 	CPUHot   bool
 	Reason   string
+	// Offenders are the processes driving memory, largest growth first.
+	Offenders []Offender
 }
 
 // Actuator performs the guardian's actions. control provides the real one.
@@ -155,7 +160,8 @@ type Guardian struct {
 	exempt      map[ProcRef]time.Time
 	lastAction  time.Time
 	events      []Event
-	idleNoted   bool // logged "critical but nothing to act on" for this episode
+	quiet       string // last "not acting" reason logged this episode
+	episode     *episode
 }
 
 const maxEvents = 500
@@ -234,24 +240,109 @@ func (g *Guardian) Observe(snap *monitor.Snapshot) []Event {
 
 	prev := g.status.Level
 	g.status = g.assess(snap)
-	if g.status.Level != prev {
-		msg := fmt.Sprintf("memory %s: %s", g.status.Level, g.status.Reason)
-		out = append(out, g.emit(Event{Time: now, Kind: EventLevel, Level: g.status.Level.String(), Message: msg}))
-		if g.status.Level > prev && g.status.Level >= LevelElevated && g.Act {
-			g.act.Notify("ainspect guardian: "+g.status.Level.String(), g.status.Reason)
+	g.status.Offenders = g.offenders(snap)
+	st := g.status
+	if st.Level != prev {
+		msg := fmt.Sprintf("memory %s: %s", st.Level, st.Reason)
+		var offs []Offender
+		if st.Level >= LevelElevated {
+			offs = st.Offenders
+			if s := offenderSummary(offs); s != "" {
+				msg += " — " + s
+			}
 		}
-		if g.status.Level < LevelCritical {
-			g.idleNoted = false
+		out = append(out, g.emit(Event{Time: now, Kind: EventLevel, Level: st.Level.String(), Message: msg, Offenders: offs}))
+		if st.Level > prev && st.Level >= LevelElevated && g.Act {
+			body := st.Reason
+			if len(st.Offenders) > 0 {
+				body = "Top: " + st.Offenders[0].String() + " — " + st.Reason
+			}
+			g.act.Notify("ainspect guardian: memory "+st.Level.String(), body)
+		}
+		if st.Level < LevelHigh {
+			g.quiet = ""
 		}
 	}
-	if !g.Act || now.Sub(g.lastAction) < g.Policy.Cooldown {
-		return out
+	out = append(out, g.trackEpisode(now, prev)...)
+
+	acted := false
+	if g.Act && now.Sub(g.lastAction) >= g.Policy.Cooldown {
+		if e, ok := g.intervene(snap); ok {
+			g.lastAction = now
+			out = append(out, e)
+			acted = e.Kind == EventPause || e.Kind == EventDeprioritize
+			if acted && g.episode != nil {
+				g.episode.actions = append(g.episode.actions, e.Message)
+			}
+		}
 	}
-	if e, ok := g.intervene(snap); ok {
-		g.lastAction = now
-		out = append(out, e)
+	// At high or critical, never stay silent about not acting.
+	if !acted && st.Level >= LevelHigh {
+		if e, ok := g.explainQuiet(snap); ok {
+			out = append(out, e)
+		}
 	}
 	return out
+}
+
+// episode is one stretch of elevated pressure, for the recovery summary.
+type episode struct {
+	start     time.Time
+	peak      Level
+	offenders []Offender // as of the peak
+	actions   []string
+}
+
+func (g *Guardian) trackEpisode(now time.Time, prev Level) []Event {
+	st := g.status
+	switch {
+	case st.Level >= LevelElevated && g.episode == nil:
+		g.episode = &episode{start: now, peak: st.Level, offenders: st.Offenders}
+	case st.Level >= LevelElevated:
+		if st.Level > g.episode.peak {
+			g.episode.peak, g.episode.offenders = st.Level, st.Offenders
+		}
+	case st.Level == LevelOK && g.episode != nil:
+		ep := g.episode
+		g.episode = nil
+		msg := fmt.Sprintf("memory back to ok after %s (peak %s)", roundDur(now.Sub(ep.start)), ep.peak)
+		if len(ep.actions) > 0 {
+			msg += "; guardian " + strings.Join(ep.actions, "; ")
+		} else {
+			msg += "; guardian took no action"
+		}
+		if s := offenderSummary(ep.offenders); s != "" {
+			msg += " — at peak, " + s
+		}
+		return []Event{g.emit(Event{Time: now, Kind: EventRecovered, Level: st.Level.String(), Message: msg, Offenders: ep.offenders})}
+	}
+	return nil
+}
+
+// explainQuiet logs, once per reason per episode, why the guardian is not
+// acting while pressure is high.
+func (g *Guardian) explainQuiet(snap *monitor.Snapshot) (Event, bool) {
+	st := g.status
+	var reason string
+	switch {
+	case !g.Act:
+		reason = "guardian is off (watching only); press G in top to let it act"
+	case len(st.Offenders) > 0 && st.Offenders[0].Kind != monitor.KindChat:
+		reason = "the top grower is not an agent tool run, which the guardian never touches: " + st.Offenders[0].String()
+	case len(g.candidates(snap)) == 0:
+		reason = "no agent tool run it may act on (agents themselves, desktop apps, exempted and already paused runs are left alone)"
+	default:
+		return Event{}, false // waiting out the cooldown, or nothing growing fast enough yet
+	}
+	if reason == g.quiet {
+		return Event{}, false
+	}
+	g.quiet = reason
+	msg := "memory " + st.Level.String() + ", not acting: " + reason
+	if s := offenderSummary(st.Offenders); s != "" && !strings.Contains(reason, st.Offenders[0].String()) {
+		msg += " — " + s
+	}
+	return g.emit(Event{Time: snap.Time, Kind: EventNotice, Level: st.Level.String(), Message: msg, Offenders: st.Offenders}), true
 }
 
 // track updates trend histories.
@@ -267,6 +358,11 @@ func (g *Guardian) track(snap *monitor.Snapshot) {
 			seen[r] = true
 			g.mem[r] = trim(append(g.mem[r], point{now, float64(p.Mem)}), cut)
 		}
+	}
+	for _, p := range snap.Others {
+		r := refOf(p)
+		seen[r] = true
+		g.mem[r] = trim(append(g.mem[r], point{now, float64(p.Mem)}), cut)
 	}
 	for r := range g.mem {
 		if !seen[r] {
@@ -331,6 +427,9 @@ func (g *Guardian) assess(snap *monitor.Snapshot) Status {
 		st.ETA = time.Duration(max(pr.FreePct-p.FloorFree, 0) / -slope * float64(time.Second))
 		if st.ETA == 0 {
 			st.ETA = time.Nanosecond // already at the floor
+		}
+		if st.ETA > 24*time.Hour {
+			st.ETA = 0 // essentially flat: no meaningful forecast
 		}
 	}
 	st.CPUHot = !g.cpuHotSince.IsZero() && snap.Time.Sub(g.cpuHotSince) >= p.CPUSustain
@@ -444,11 +543,6 @@ func (g *Guardian) intervene(snap *monitor.Snapshot) (Event, bool) {
 	case st.Level == LevelCritical:
 		if c := byGrowth(); c != nil {
 			return g.pause(snap, c, "memory critical: "+st.Reason), true
-		}
-		if !g.idleNoted {
-			g.idleNoted = true
-			return g.emit(Event{Time: snap.Time, Kind: EventNotice, Level: st.Level.String(),
-				Message: "memory critical but no agent tool run is growing; not acting (" + st.Reason + ")"}), true
 		}
 	case st.Level == LevelHigh:
 		sort.Slice(cands, func(i, j int) bool { return cands[i].growth > cands[j].growth })

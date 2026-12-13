@@ -91,6 +91,10 @@ func (m *model) banner(w int) string {
 	default:
 		headline = "memory " + st.Level.String()
 	}
+	if len(st.Offenders) > 0 && st.Level >= guardian.LevelElevated && msg == "" {
+		// Always say who: the process driving memory, agent or not.
+		headline += " · top: " + st.Offenders[0].String()
+	}
 	line += levelFg(st.Level).Render(" " + headline)
 
 	detail := []string{st.Reason}
@@ -191,6 +195,13 @@ func (m *model) guardianPanel(w, y0, h int) string {
 	}
 	body = append(body, styleText.Render("guardian ")+mode)
 	body = append(body, styleText.Render("memory ")+levelFg(st.Level).Render(st.Level.String())+styleDim.Render(" · "+st.Reason))
+	for i, o := range st.Offenders {
+		label := "  top memory  "
+		if i > 0 {
+			label = "              "
+		}
+		body = append(body, styleDim.Render(label)+styleText.Render(o.String()))
+	}
 	body = append(body, "")
 
 	// Interventions.

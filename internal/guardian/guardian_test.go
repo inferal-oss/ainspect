@@ -2,6 +2,7 @@ package guardian
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,5 +191,60 @@ func TestRunawayPausesImmediately(t *testing.T) {
 	}
 	if len(act.paused) == 0 {
 		t.Fatalf("runaway not paused; status %+v", g.Status())
+	}
+}
+
+func TestNamesOffendersAndExplainsInaction(t *testing.T) {
+	for _, armed := range []bool{true, false} {
+		act := &fakeActuator{protected: map[int]bool{}}
+		g := New(DefaultPolicy(), act, nil)
+		g.Act = armed
+		chrome := func(mem uint64) *monitor.Proc {
+			return &monitor.Proc{PID: 900, Name: "Google Chrome Helper", Start: t0.Add(-time.Hour), Usage: proc.Usage{Mem: mem}}
+		}
+		var events []Event
+		mem := uint64(2 << 30)
+		// A non-agent process balloons while free memory collapses...
+		for s := 0; s < 12; s++ {
+			snap := snapshot(s, 40-3*float64(s), 1<<30, 50)
+			snap.Others = []*monitor.Proc{chrome(mem)}
+			events = append(events, g.Observe(snap)...)
+			mem += 1 << 30
+		}
+		// ...then recovers.
+		for s := 12; s < 30; s++ {
+			snap := snapshot(s, 80, 1<<30, 50)
+			snap.Others = []*monitor.Proc{chrome(2 << 30)}
+			events = append(events, g.Observe(snap)...)
+		}
+		var level, quiet, recovered string
+		for _, e := range events {
+			switch {
+			case e.Kind == EventLevel && e.Level == "critical":
+				level = e.Message
+			case e.Kind == EventNotice && strings.Contains(e.Message, "not acting"):
+				quiet = e.Message
+			case e.Kind == EventRecovered:
+				recovered = e.Message
+			}
+		}
+		for name, msg := range map[string]string{"critical level": level, "not-acting notice": quiet, "recovery": recovered} {
+			if !strings.Contains(msg, "Google Chrome Helper (pid 900)") {
+				t.Errorf("armed=%v: %s does not name the offender: %q", armed, name, msg)
+			}
+		}
+		want := "not an agent tool run"
+		if !armed {
+			want = "guardian is off"
+		}
+		if !strings.Contains(quiet, want) {
+			t.Errorf("armed=%v: notice %q, want it to say %q", armed, quiet, want)
+		}
+		if !strings.Contains(recovered, "took no action") {
+			t.Errorf("armed=%v: recovery %q", armed, recovered)
+		}
+		if len(act.paused) > 0 {
+			t.Errorf("paused a non-agent process")
+		}
 	}
 }
