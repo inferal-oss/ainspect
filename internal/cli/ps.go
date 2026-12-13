@@ -230,9 +230,9 @@ func rpad(s string, w int) string {
 
 func stateStyle(s string) lipgloss.Style {
 	switch s {
-	case "busy", "active":
+	case "busy", "active", "working":
 		return lipgloss.NewStyle().Foreground(theme.OK)
-	case "orphaned":
+	case "orphaned", "waiting", "paused":
 		return lipgloss.NewStyle().Foreground(theme.Warn)
 	}
 	return psDim

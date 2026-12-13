@@ -57,7 +57,7 @@ type Group struct {
 
 	Title     string
 	CWD       string
-	Status    string
+	Status    string // working, waiting, paused, idle or ended
 	Model     string
 	Tokens    int64
 	UpdatedAt time.Time
@@ -222,6 +222,34 @@ type owner struct {
 }
 
 // Sample takes one snapshot.
+// workingWindow is how long a chat may go without writing to its session
+// file before it counts as waiting for input. A chat with tool processes
+// running is working regardless: a long tool run (a build, a test suite)
+// writes nothing to the session file until it finishes.
+const workingWindow = 2 * time.Minute
+
+// chatState classifies a live chat. It is waiting when its terminal has
+// been idle and it has written nothing to its session file for
+// workingWindow; it is paused when the guardian stopped it. Everything
+// else is working: a chat with processes running, one seen writing
+// recently, or one with no session-file metadata — there is no evidence
+// it is idle, and crying "waiting" without evidence trains people to
+// ignore it.
+func chatState(g *Group, now time.Time) string {
+	if g.Stopped > 0 {
+		return "paused"
+	}
+	for _, p := range g.Procs {
+		if p.PID != g.RootPID {
+			return "working" // a tool run is in flight
+		}
+	}
+	if g.UpdatedAt.IsZero() || now.Sub(g.UpdatedAt) < workingWindow {
+		return "working"
+	}
+	return "waiting"
+}
+
 func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	now := time.Now()
 	infos, err := proc.List()
@@ -349,6 +377,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	for _, g := range groups {
 		if g.Kind == KindChat {
 			g.Project = s.project(g.CWD)
+			g.Status = chatState(g, now)
 		}
 		if root := byPID[g.RootPID]; root != nil {
 			g.TTY = proc.TTYName(root.TTY)
