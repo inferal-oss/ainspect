@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"sort"
 	"strings"
 	"time"
 
@@ -203,6 +204,10 @@ func (m *model) guardianPanel(w, y0, h int) string {
 		body = append(body, styleDim.Render(label)+styleText.Render(o.String()))
 	}
 	body = append(body, "")
+	if h >= 24 {
+		body = append(body, m.pressureHistory(inner, 4)...)
+		body = append(body, "")
+	}
 
 	// Interventions.
 	ivRows := min(max(len(ivs), 1), max((h-8)/2, 3))
@@ -313,4 +318,88 @@ func (m *model) messageLine(w int) string {
 		line += styleDim.Render("  " + m.statusHint)
 	}
 	return fit(line, w)
+}
+
+type pressPoint struct {
+	t    time.Time
+	used float64 // percent of memory in use, as the kernel sees it
+}
+
+const pressHistoryLen = 600
+
+// pressureHistory draws memory use over time with the guardian's events
+// marked underneath: ▲ pressure rose, ▾ deprioritized, ■ paused,
+// ✓ restored or recovered.
+func (m *model) pressureHistory(w, h int) []string {
+	hist := m.pressHist
+	cells := w - 2
+	if len(hist) > 2*cells {
+		hist = hist[len(hist)-2*cells:]
+	}
+	vals := make([]float64, len(hist))
+	for i, p := range hist {
+		vals[i] = p.used / 100
+	}
+	span := "waiting for samples"
+	if len(hist) > 1 {
+		span = "last " + format.Ago(hist[0].t, hist[len(hist)-1].t)
+	}
+	out := []string{styleHeader.Render("MEMORY USE") + styleDim.Render("  "+span+" · 100% at the top")}
+	g := graph(vals, cells, h)
+	for i := range g {
+		axis := "  "
+		switch i {
+		case 0:
+			axis = styleDim.Render("▕ ")
+		case h - 1:
+			axis = styleDim.Render("▕ ")
+		}
+		out = append(out, axis+g[i])
+	}
+
+	// Event markers, placed at the column of the nearest sample.
+	marks := make([]string, cells)
+	for i := range marks {
+		marks[i] = " "
+	}
+	if len(hist) > 0 {
+		first := len(hist) - 2*cells // graph() right-aligns: sample i is at column (i-first)/2
+		for _, e := range m.guard.Events() {
+			if e.Time.Before(hist[0].t) {
+				continue
+			}
+			idx := sort.Search(len(hist), func(i int) bool { return !hist[i].t.Before(e.Time) })
+			if idx >= len(hist) {
+				idx = len(hist) - 1
+			}
+			col := (idx - first) / 2
+			if col < 0 || col >= cells {
+				continue
+			}
+			if mk := eventMark(e); mk != "" {
+				marks[col] = mk
+			}
+		}
+	}
+	legend := styleDim.Render("  ▲ pressure rose  ") + styleTool.Render("▾") + styleDim.Render(" deprioritized  ") +
+		styleError.Render("■") + styleDim.Render(" paused  ") + styleOKDim.Render("✓") + styleDim.Render(" restored · recovered")
+	out = append(out, "  "+strings.Join(marks, ""), legend)
+	return out
+}
+
+func eventMark(e guardian.Event) string {
+	switch e.Kind {
+	case guardian.EventPause:
+		return styleError.Render("■")
+	case guardian.EventDeprioritize:
+		return styleTool.Render("▾")
+	case guardian.EventRestore, guardian.EventRecovered:
+		return styleOKDim.Render("✓")
+	case guardian.EventLevel:
+		if e.Level == "ok" {
+			return ""
+		}
+		return eventStyle(e).Render("▲")
+	}
+	return ""
 }

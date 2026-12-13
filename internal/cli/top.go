@@ -20,6 +20,7 @@ runs and dev servers count toward the conversation responsible for them.
 Press enter on a chat to jump to it: the terminal tab it runs in, or the
 conversation in Claude Desktop / Codex Desktop.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts.Version = version()
 			return tui.Run(cmd.Context(), opts)
 		},
 	}

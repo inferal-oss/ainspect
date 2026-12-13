@@ -24,6 +24,8 @@ type Options struct {
 	ShowHosts bool
 	// Projects groups chats under their projects.
 	Projects bool
+	// Version is shown in the help screen.
+	Version string
 	// Guardian starts with countermeasures enabled.
 	Guardian bool
 }
@@ -49,6 +51,8 @@ type model struct {
 	memHistory map[string][]float64 // per chat: memory in bytes
 	cpuHist    []float64            // agents' total CPU, in cores
 	memHist    []float64            // agents' total memory, in bytes
+	// pressHist is memory used (percent) over time, for the guardian view.
+	pressHist []pressPoint
 	// procHist is per-process CPU (fraction of a core) and memory history.
 	procHist map[pinKey]*procHistory
 
@@ -525,6 +529,10 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		}
 	}
 	m.memHist = appendRing(m.memHist, mem)
+	m.pressHist = append(m.pressHist, pressPoint{t: s.Time, used: 100 - s.Pressure.FreePct})
+	if len(m.pressHist) > pressHistoryLen {
+		m.pressHist = m.pressHist[len(m.pressHist)-pressHistoryLen:]
+	}
 	m.refreshView()
 }
 

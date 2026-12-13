@@ -51,3 +51,18 @@ func TestRenderFits(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpFits(t *testing.T) {
+	m := &model{opts: Options{Version: "v1.2.3"}}
+	for _, sz := range [][2]int{{200, 50}, {120, 40}, {80, 40}} {
+		out := m.helpPanel(sz[0], sz[1]-1)
+		for i, l := range strings.Split(out, "\n") {
+			if w := ansi.StringWidth(l); w != sz[0] {
+				t.Errorf("%dx%d: line %d is %d wide", sz[0], sz[1], i, w)
+			}
+		}
+		if sz[0] == 160 || os.Getenv("AINSPECT_DUMP") != "" && sz[0] == 120 {
+			t.Logf("\n%s", ansi.Strip(out))
+		}
+	}
+}

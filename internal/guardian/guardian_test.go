@@ -240,6 +240,9 @@ func TestNamesOffendersAndExplainsInaction(t *testing.T) {
 		if !strings.Contains(quiet, want) {
 			t.Errorf("armed=%v: notice %q, want it to say %q", armed, quiet, want)
 		}
+		if !strings.Contains(recovered, "free memory ") || !strings.ContainsAny(recovered, "▁▂▃") {
+			t.Errorf("armed=%v: recovery lacks a history sparkline: %q", armed, recovered)
+		}
 		if !strings.Contains(recovered, "took no action") {
 			t.Errorf("armed=%v: recovery %q", armed, recovered)
 		}

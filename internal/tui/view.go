@@ -887,58 +887,127 @@ func (m *model) subagentRow(g *monitor.Group, j int, c chatCols) string {
 
 type keyHint struct{ k, d string }
 
+// helpKey is one entry of the key reference: the keys (each drawn as a
+// key cap) and what they do.
+type helpKey struct {
+	keys []string
+	what string
+}
+
 // helpSections is the full key reference shown by ?.
 var helpSections = []struct {
 	title string
-	keys  []keyHint
+	keys  []helpKey
 }{
-	{"Chats", []keyHint{
-		{"↑↓ pgup pgdn home end", "select (mouse: click, wheel)"},
-		{"enter · double-click", "go to the chat: its terminal tab or desktop window"},
-		{"o", "follow the chat's log; in the process pane, the process's output"},
-		{"t", "show subagents under their chats"},
-		{"tab", "switch between chats and the process pane"},
-		{"/", "filter by title, directory, id, agent or model"},
-		{"h", "show or hide shared hosts and desktop apps"},
-		{"P", "group chats by project"},
+	{"Chats", []helpKey{
+		{[]string{"↑", "↓"}, "select (or click, wheel)"},
+		{[]string{"enter"}, "go to the chat's tab or window (or double-click)"},
+		{[]string{"o"}, "follow its log; on a process, its output"},
+		{[]string{"t"}, "show subagents under their chats"},
+		{[]string{"P"}, "group by project"},
+		{[]string{"tab"}, "chats ⇄ process pane"},
+		{[]string{"/"}, "filter by title, folder, id, agent, model"},
+		{[]string{"h"}, "show or hide shared hosts and apps"},
 	}},
-	{"Sorting", []keyHint{
-		{"←→ · click a header", "change sort column"},
-		{"c m d n p r", "sort by cpu, memory, disk, network, processes, recent"},
-		{"f", "freeze row order while values keep updating"},
+	{"Sorting", []helpKey{
+		{[]string{"←", "→"}, "change sort (or click a column header)"},
+		{[]string{"c", "m", "d"}, "sort by cpu, memory, disk"},
+		{[]string{"n", "p", "r"}, "sort by network, processes, recent"},
+		{[]string{"f"}, "freeze row order, keep values live"},
 	}},
-	{"Actions", []keyHint{
-		{"z", "pause/resume the chat (process pane: the process and its children)"},
-		{"a", "pin/unpin (macOS: to efficiency cores; Linux: to CPUs)"},
-		{"s", "scheduling columns: run-queue wait, IPC, P-core share"},
+	{"Actions", []helpKey{
+		{[]string{"z"}, "pause / resume (a process: with its children)"},
+		{[]string{"a"}, "pin / unpin (macOS: efficiency cores)"},
+		{[]string{"s"}, "scheduling: wait %, IPC, P-core share"},
 	}},
-	{"Guardian", []keyHint{
-		{"G", "arm/disarm: deprioritize then pause runaway agent tool runs"},
-		{"l", "guardian view: interventions (r restore, R all) and log"},
+	{"Guardian", []helpKey{
+		{[]string{"G"}, "arm / disarm"},
+		{[]string{"l"}, "interventions, history and log"},
+		{[]string{"r", "R"}, "in that view: restore one / all"},
 	}},
-	{"Chat log", []keyHint{
-		{"↑↓ enter → ←", "select, expand, collapse tool calls"},
-		{"x", "cycle tool calls: collapsed, headlines, expanded"},
-		{"End F", "follow live"},
+	{"Chat log", []helpKey{
+		{[]string{"↑", "↓"}, "select tool calls"},
+		{[]string{"enter", "←"}, "expand / collapse"},
+		{[]string{"x"}, "all tool calls: collapsed · headlines · expanded"},
+		{[]string{"End", "F"}, "follow live"},
 	}},
-	{"Display", []keyHint{
-		{"+ -", "refresh slower/faster"},
-		{"space", "pause refreshing"},
-		{"q ctrl+c", "quit"},
+	{"Display", []helpKey{
+		{[]string{"+", "-"}, "refresh slower / faster"},
+		{[]string{"space"}, "pause refreshing"},
+		{[]string{"?"}, "this help"},
+		{[]string{"q"}, "quit"},
 	}},
 }
 
+var styleKeyCap = lipgloss.NewStyle().Background(theme.SelBg).Foreground(theme.Title).Bold(true)
+
+func keyCaps(keys []string) string {
+	caps := make([]string, len(keys))
+	for i, k := range keys {
+		caps[i] = styleKeyCap.Render(" " + k + " ")
+	}
+	return strings.Join(caps, " ")
+}
+
+// helpSection renders one section of the key reference at width w.
+func helpSection(title string, keys []helpKey, w int) []string {
+	capW := 0
+	for _, k := range keys {
+		capW = max(capW, ansi.StringWidth(keyCaps(k.keys)))
+	}
+	capW = min(capW, w/2)
+	out := []string{styleHeader.Render("▍" + title)}
+	for _, k := range keys {
+		out = append(out, " "+fit(keyCaps(k.keys), capW)+"  "+fit(styleText.Render(k.what), w-capW-3))
+	}
+	return out
+}
+
 func (m *model) helpPanel(w, h int) string {
-	var body []string
-	keyW := 24
-	for i, sec := range helpSections {
-		if i > 0 {
-			body = append(body, "")
+	inner := boxInner(w)
+	cols := 1
+	if inner >= 150 {
+		cols = 2 // only when descriptions fit in full
+	}
+	gap := 4
+	colW := (inner - gap*(cols-1)) / cols
+
+	// Fill columns section by section, each into the shorter one.
+	columns := make([][]string, cols)
+	for _, sec := range helpSections {
+		c := 0
+		for i := range columns {
+			if len(columns[i]) < len(columns[c]) {
+				c = i
+			}
 		}
-		body = append(body, styleHeader.Render(sec.title))
-		for _, k := range sec.keys {
-			body = append(body, "  "+styleKey.Render(fit(k.k, keyW))+styleText.Render(k.d))
+		if len(columns[c]) > 0 {
+			columns[c] = append(columns[c], "")
 		}
+		columns[c] = append(columns[c], helpSection(sec.title, sec.keys, colW)...)
+	}
+	rows := 0
+	for _, c := range columns {
+		rows = max(rows, len(c))
+	}
+	body := []string{
+		styleTitle.Render("ainspect") + styleDim.Render(" "+m.opts.Version+" · a top for AI coding agents"),
+		styleDim.Render("Keys depend on the focused pane; the bar at the bottom shows the ones that apply."),
+		"",
+	}
+	for r := range rows {
+		var line strings.Builder
+		for i, c := range columns {
+			cell := ""
+			if r < len(c) {
+				cell = c[r]
+			}
+			if i > 0 {
+				line.WriteString(strings.Repeat(" ", gap))
+			}
+			line.WriteString(fit(cell, colW))
+		}
+		body = append(body, line.String())
 	}
 	return box("keys", styleDim.Render("? or esc to close"), body, w, h, true)
 }

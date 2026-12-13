@@ -117,7 +117,9 @@ type Event struct {
 	Message      string        `json:"msg"`
 	Intervention *Intervention `json:"intervention,omitempty"`
 	Offenders    []Offender    `json:"offenders,omitempty"`
-	Err          string        `json:"err,omitempty"`
+	// History is free memory (percent) across an episode, for "recovered".
+	History []float64 `json:"history,omitempty"`
+	Err     string    `json:"err,omitempty"`
 }
 
 // Status summarises the latest assessment.
@@ -297,21 +299,25 @@ type episode struct {
 	peak      Level
 	offenders []Offender // as of the peak
 	actions   []string
+	free      []float64 // free memory, every sample
 }
 
 func (g *Guardian) trackEpisode(now time.Time, prev Level) []Event {
 	st := g.status
 	switch {
 	case st.Level >= LevelElevated && g.episode == nil:
-		g.episode = &episode{start: now, peak: st.Level, offenders: st.Offenders}
+		g.episode = &episode{start: now, peak: st.Level, offenders: st.Offenders, free: []float64{st.FreePct}}
 	case st.Level >= LevelElevated:
+		g.episode.free = append(g.episode.free, st.FreePct)
 		if st.Level > g.episode.peak {
 			g.episode.peak, g.episode.offenders = st.Level, st.Offenders
 		}
 	case st.Level == LevelOK && g.episode != nil:
 		ep := g.episode
 		g.episode = nil
-		msg := fmt.Sprintf("memory back to ok after %s (peak %s)", roundDur(now.Sub(ep.start)), ep.peak)
+		hist := downsampleMin(append(ep.free, st.FreePct), historyPoints)
+		msg := fmt.Sprintf("memory back to ok after %s (peak %s; free memory %s, low %.0f%%)",
+			roundDur(now.Sub(ep.start)), ep.peak, Sparkline(hist), minOf(hist))
 		if len(ep.actions) > 0 {
 			msg += "; guardian " + strings.Join(ep.actions, "; ")
 		} else {
@@ -320,7 +326,8 @@ func (g *Guardian) trackEpisode(now time.Time, prev Level) []Event {
 		if s := offenderSummary(ep.offenders); s != "" {
 			msg += " — at peak, " + s
 		}
-		return []Event{g.emit(Event{Time: now, Kind: EventRecovered, Level: st.Level.String(), Message: msg, Offenders: ep.offenders})}
+		return []Event{g.emit(Event{Time: now, Kind: EventRecovered, Level: st.Level.String(), Message: msg,
+			Offenders: ep.offenders, History: hist})}
 	}
 	return nil
 }
@@ -764,4 +771,45 @@ func (g *Guardian) LogPath() string {
 		return ""
 	}
 	return g.log.Path()
+}
+
+// historyPoints bounds an episode's recorded history.
+const historyPoints = 40
+
+// downsampleMin shrinks xs to at most n points, keeping each bucket's
+// minimum: for free memory, the lows are what matter.
+func downsampleMin(xs []float64, n int) []float64 {
+	if len(xs) <= n {
+		return xs
+	}
+	out := make([]float64, n)
+	for i := range n {
+		lo, hi := i*len(xs)/n, (i+1)*len(xs)/n
+		m := xs[lo]
+		for _, v := range xs[lo:hi] {
+			m = min(m, v)
+		}
+		out[i] = m
+	}
+	return out
+}
+
+func minOf(xs []float64) float64 {
+	m := 100.0
+	for _, v := range xs {
+		m = min(m, v)
+	}
+	return m
+}
+
+var sparkRunes = []rune("▁▂▃▄▅▆▇█")
+
+// Sparkline renders percentages (0..100) as block characters.
+func Sparkline(xs []float64) string {
+	out := make([]rune, len(xs))
+	for i, v := range xs {
+		j := int(v / 100 * float64(len(sparkRunes)-1))
+		out[i] = sparkRunes[min(max(j, 0), len(sparkRunes)-1)]
+	}
+	return string(out)
 }
