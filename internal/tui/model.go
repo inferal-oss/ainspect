@@ -22,6 +22,8 @@ type Options struct {
 	Interval  time.Duration
 	Sort      string
 	ShowHosts bool
+	// Projects groups chats under their projects.
+	Projects bool
 	// Guardian starts with countermeasures enabled.
 	Guardian bool
 }
@@ -118,6 +120,7 @@ func Run(ctx context.Context, opts Options) error {
 		history: map[string][]float64{},
 		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
 	}
+	m.byProject = opts.Projects
 	if opts.Guardian {
 		m.guard.SetAct(true)
 	}

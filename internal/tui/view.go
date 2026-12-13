@@ -190,10 +190,15 @@ const (
 	wSeen  = 6
 	wMark  = 2
 	wAgent = 10
+
+	projectIndent = 2
 )
 
 func (m *model) chatColumns(inner int) chatCols {
 	c := chatCols{agentW: wAgent, sparkW: 16, disk: !m.sched, net: m.snap.NetEnabled && !m.sched, sched: m.sched}
+	if m.byProject {
+		c.agentW += projectIndent // chats sit indented under their project
+	}
 	fixed := func() int {
 		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW
 		if c.sched {
@@ -325,7 +330,11 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		if selected {
 			marker = "▌ "
 		}
-		agent := agentStyle(g.Agent).Render(fit(agentLabel(g), c.agentW))
+		label := agentLabel(g)
+		if m.byProject && g.Kind == monitor.KindChat {
+			label = strings.Repeat(" ", projectIndent) + label
+		}
+		agent := agentStyle(g.Agent).Render(fit(label, c.agentW))
 		title := styleText.Render(g.Title)
 		if g.Kind != monitor.KindChat {
 			title = styleDim.Render(g.Title)

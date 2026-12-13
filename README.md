@@ -143,8 +143,9 @@ log. Headless: `ainspect guardian` (`--watch` to only assess),
 
 `↑↓`/wheel select · `enter`/double-click go · `o` chat log / process output ·
 `t` inline process trees ·
-`tab` process pane · `s` scheduling columns · `a` pin/unpin · `P` group
-chats by project (git repository; worktrees count as their repository) · `z` pause/resume the chat (or, in the process pane, the
+`tab` process pane · `s` scheduling columns · `a` pin/unpin · `P` toggles
+grouping chats by project, on by default (`--projects=false` to start
+ungrouped; worktrees count as their repository) · `z` pause/resume the chat (or, in the process pane, the
 process and its subtree) · `←→`, `c m d n p r` or click a header to sort ·
 `f` freeze row order while values keep updating · `G` guardian · `l` guardian
 view · `/` filter · `h` hosts ·
