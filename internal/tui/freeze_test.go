@@ -2,6 +2,7 @@ package tui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/inferal-oss/ainspect/internal/monitor"
 )
@@ -85,5 +86,42 @@ func TestSelectionFreezesOrder(t *testing.T) {
 	m.refreshView()
 	if got := keys(m.groups); got[0] != "b" || got[1] != "a" {
 		t.Fatalf("live order %v", got)
+	}
+}
+
+func TestRecentSortFollows(t *testing.T) {
+	chat := func(k string, cpu float64) *monitor.Group {
+		return &monitor.Group{Key: k, Kind: monitor.KindChat, CPUPct: cpu}
+	}
+	m := &model{opts: Options{Sort: "cpu"}}
+	m.snap = &monitor.Snapshot{Groups: []*monitor.Group{chat("a", 10), chat("b", 20)}}
+	m.refreshView()
+	m.frozen = true
+
+	// Switching to recent unfreezes: recency follows activity.
+	m.setSort("recent")
+	if m.frozen {
+		t.Error("recent sort should follow activity, not freeze")
+	}
+	// Picking a chat must not freeze recent sort either.
+	m.move(1)
+	if m.frozen {
+		t.Error("selection froze the recent order")
+	}
+
+	// A chat that just wrote rises to the top.
+	m.snap = &monitor.Snapshot{Groups: []*monitor.Group{
+		{Key: "a", Kind: monitor.KindChat, UpdatedAt: time.Now()},
+		{Key: "b", Kind: monitor.KindChat, UpdatedAt: time.Now().Add(-time.Hour)},
+	}}
+	m.refreshView()
+	if got := keys(m.groups); got[0] != "a" {
+		t.Fatalf("recent order %v", got)
+	}
+
+	// Switching back to a noise metric freezes again.
+	m.setSort("cpu")
+	if !m.frozen {
+		t.Error("switching to cpu should freeze by default")
 	}
 }

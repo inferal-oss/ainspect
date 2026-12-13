@@ -134,10 +134,11 @@ func Run(ctx context.Context, opts Options) error {
 		ctx:     ctx,
 		sampler: monitor.NewSampler(),
 		opts:    opts,
-		// The order is locked from the start: a list that rearranges
-		// itself every second is hard to navigate. f hands the order
-		// back to the sort.
-		frozen:  true,
+		// The order is locked from the start, except under the recent
+		// sort: recency is event-driven, and a chat that just wrote
+		// rising to the top is the point of the sort, not noise. f
+		// hands the order back to the sort either way.
+		frozen:  opts.Sort != "recent",
 		history: map[string][]float64{},
 		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
 	}
@@ -545,6 +546,9 @@ func (m *model) notify(kind int, text, hint string) {
 
 func (m *model) setSort(k string) {
 	m.opts.Sort = k
+	// A new sort key gets its own default: recency follows activity,
+	// the noise metrics freeze.
+	m.frozen = k != "recent"
 	m.resort = true
 	m.refreshView()
 }
@@ -661,6 +665,9 @@ type viewMode struct {
 // the sort, so engaging with a chat stops it moving under them. New chats
 // still slot in by rank.
 func (m *model) freezeForSelection() {
+	if m.opts.Sort == "recent" {
+		return // recency follows real activity; freezing would hide it
+	}
 	if !m.frozen {
 		m.frozen = true
 		m.notify(msgInfo, "Row order frozen while a chat is selected", "f to unfreeze")
