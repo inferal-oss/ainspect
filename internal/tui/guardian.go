@@ -69,32 +69,41 @@ func (m *model) banner(w int) string {
 		if msg == "" {
 			return ""
 		}
-		style := lipgloss.NewStyle().Background(theme.SelBg).Foreground(colOK).Bold(true)
-		if m.statusErr {
-			style = style.Foreground(colErr)
-		}
-		return style.Render(fit(" "+msg+" ", w))
+		return m.messageLine(w)
 	}
-	// Armed is shown by the UI colour; only say so when disarmed.
-	head := fmt.Sprintf(" ⛨ memory %s", st.Level)
+	// Chip: the level, in its colour. Armed is shown by the UI colour, so
+	// only disarmed gets called out.
+	label := " ⛨ " + strings.ToUpper(st.Level.String()) + " "
 	if !m.guard.Act {
-		head = " ⛨ guardian off · memory " + st.Level.String()
+		label = " ⛨ " + strings.ToUpper(st.Level.String()) + " · OFF "
 	}
-	if len(ivs) > 0 {
-		head += fmt.Sprintf(" · %d active", len(ivs))
+	line := " " + levelStyle(st.Level).Render(label)
+
+	// Headline: what just happened, else what is in effect, else the state.
+	var headline string
+	switch {
+	case msg != "":
+		headline = msg
+	case recent:
+		headline = last.Message
+	case len(ivs) > 0:
+		headline = fmt.Sprintf("%d interventions in effect", len(ivs))
+	default:
+		headline = "memory " + st.Level.String()
 	}
-	parts := []string{head}
-	if msg != "" {
-		parts = append(parts, msg)
-	} else if recent {
-		parts = append(parts, last.Message)
+	line += levelFg(st.Level).Render(" " + headline)
+
+	detail := []string{st.Reason}
+	if len(ivs) > 0 && (msg != "" || recent) {
+		detail = append(detail, fmt.Sprintf("%d in effect", len(ivs)))
 	}
-	parts = append(parts, st.Reason)
-	hint := " · l to review"
 	if !m.guard.Act && st.Level >= guardian.LevelHigh {
-		hint = " · G to let guardian act"
+		detail = append(detail, "G to let guardian act")
+	} else if len(ivs) > 0 || recent {
+		detail = append(detail, "l to review")
 	}
-	return levelStyle(st.Level).Render(fit(strings.Join(parts, " │ ")+hint+" ", w))
+	line += styleDim.Render("  " + strings.Join(detail, " · "))
+	return fit(line, w)
 }
 
 // pressureLine is the memory-pressure row of the mem panel.
@@ -272,4 +281,25 @@ func eventStyle(e guardian.Event) lipgloss.Style {
 		return lipgloss.NewStyle().Foreground(colOK)
 	}
 	return styleDim
+}
+
+// messageLine renders the transient message as a coloured kind chip, the
+// message in bold, and its hint dimmed.
+func (m *model) messageLine(w int) string {
+	icon, c := " ✓ ", colOK
+	switch m.statusKind {
+	case msgInfo:
+		icon, c = " ℹ ", colBorderHi
+	case msgWarn:
+		icon, c = " ⚠ ", theme.GuardHigh
+	case msgErr:
+		icon, c = " ✗ ", colErr
+	}
+	chip := lipgloss.NewStyle().Background(c).Foreground(lipgloss.Color("#1b1f27")).Bold(true).Render(icon)
+	text := lipgloss.NewStyle().Foreground(c).Bold(true).Render(" " + m.status)
+	line := " " + chip + text
+	if m.statusHint != "" {
+		line += styleDim.Render("  " + m.statusHint)
+	}
+	return fit(line, w)
 }

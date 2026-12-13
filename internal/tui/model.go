@@ -73,10 +73,12 @@ type model struct {
 	filtering bool
 	filter    string
 
-	status    string
-	statusErr bool
-	statusAt  time.Time
-	sampling  bool
+	status     string
+	statusErr  bool
+	statusHint string
+	statusKind int
+	statusAt   time.Time
+	sampling   bool
 }
 
 type sampleMsg struct {
@@ -247,9 +249,9 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		on := !m.guard.Act
 		m.guard.SetAct(on)
 		if on {
-			m.setStatus("guardian on: runaway agent tool runs will be deprioritized, then paused", false)
+			m.notify(msgOK, "Guardian armed", "runaway tool runs get deprioritized, then paused · G to disarm · l to review")
 		} else {
-			m.setStatus("guardian off: watching only", false)
+			m.notify(msgInfo, "Guardian disarmed", "watching only · G to arm")
 		}
 	case "l":
 		m.guardView = !m.guardView
@@ -305,9 +307,9 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "f":
 		m.frozen = !m.frozen
 		if m.frozen {
-			m.setStatus("row order frozen; values keep updating (f to unfreeze)", false)
+			m.notify(msgInfo, "Row order frozen", "values keep updating · f to unfreeze")
 		} else {
-			m.setStatus("row order follows sort again", false)
+			m.notify(msgInfo, "Row order follows the sort again", "f to freeze")
 			m.refreshView()
 		}
 	case "/":
@@ -316,10 +318,10 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.paused = !m.paused
 	case "+", "=":
 		m.opts.Interval = min(m.opts.Interval+500*time.Millisecond, 10*time.Second)
-		m.setStatus("interval "+m.opts.Interval.String(), false)
+		m.notify(msgInfo, "Refreshing every "+m.opts.Interval.String(), "+ slower · - faster")
 	case "-", "_":
 		m.opts.Interval = max(m.opts.Interval-500*time.Millisecond, 500*time.Millisecond)
-		m.setStatus("interval "+m.opts.Interval.String(), false)
+		m.notify(msgInfo, "Refreshing every "+m.opts.Interval.String(), "+ slower · - faster")
 	case "enter", "g":
 		if g := m.selected(); g != nil {
 			return m, m.jump(g)
@@ -329,7 +331,7 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) jump(g *monitor.Group) tea.Cmd {
-	m.setStatus("going to "+g.Title+"…", false)
+	m.notify(msgInfo, "Going to "+g.Title+"…", "")
 	ctx := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -339,8 +341,27 @@ func (m *model) jump(g *monitor.Group) tea.Cmd {
 	}
 }
 
+// Message kinds for the banner.
+const (
+	msgInfo = iota
+	msgOK
+	msgWarn
+	msgErr
+)
+
 func (m *model) setStatus(s string, isErr bool) {
-	m.status, m.statusErr, m.statusAt = s, isErr, time.Now()
+	kind := msgOK
+	if isErr {
+		kind = msgErr
+	}
+	m.notify(kind, s, "")
+}
+
+// notify shows a transient message in the banner: text in bold, hint (key
+// help, detail) dimmed after it.
+func (m *model) notify(kind int, text, hint string) {
+	m.status, m.statusHint, m.statusKind, m.statusAt = text, hint, kind, time.Now()
+	m.statusErr = kind == msgErr
 }
 
 func (m *model) setSort(k string) {
@@ -386,7 +407,7 @@ func (m *model) ingest(s *monitor.Snapshot) {
 	for _, e := range m.guard.Observe(s) {
 		switch e.Kind {
 		case guardian.EventPause, guardian.EventDeprioritize:
-			m.setStatus("guardian: "+e.Message, false)
+			m.notify(msgWarn, "Guardian "+e.Message, "l to review · r to restore there")
 		}
 	}
 	seen := map[string]bool{}

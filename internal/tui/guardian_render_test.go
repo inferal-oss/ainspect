@@ -56,7 +56,7 @@ func TestGuardianViewRenders(t *testing.T) {
 		for _, sz := range [][2]int{{200, 50}, {120, 40}, {80, 24}} {
 			m.width, m.height = sz[0], sz[1]
 			out := m.render()
-			if !strings.Contains(ansi.Strip(out), "memory ok · 1 active") {
+			if !strings.Contains(ansi.Strip(out), "OK · OFF") {
 				t.Errorf("%dx%d: banner missing", sz[0], sz[1])
 			}
 			lines := strings.Split(out, "\n")
