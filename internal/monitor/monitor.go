@@ -5,6 +5,7 @@ package monitor
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -374,6 +375,15 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	return snap, nil
 }
 
+// initExes are the init systems a process can be started by or reparented
+// to. They are never shells in a chat's chain (see the claim walk in
+// attribute).
+var initExes = map[string]bool{
+	"init":    true,
+	"systemd": true,
+	"launchd": true,
+}
+
 // attribute assigns each relevant process to a chat, host or app.
 //
 // Precedence, nearest first:
@@ -457,8 +467,18 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, roots map[int]*owner, deta
 			if in == nil || own[a] || (memo[a] != nil && memo[a].kind == KindChat) {
 				break
 			}
-			if d := detailsOf(in); in.UID == s.uid && d != nil && !d.EnvHidden {
+			// An ancestor whose image cannot be read is a daemon of
+			// its own: dumpable=0 clears /proc/PID/exe along with the
+			// environment, and claiming such a process would swallow
+			// its whole subtree. An init system is a session root or
+			// a reparent target (systemd --user takes in orphans as a
+			// subreaper), never a shell in the chat's chain.
+			d := detailsOf(in)
+			if d == nil || d.Exe == "" || initExes[filepath.Base(d.Exe)] {
 				break
+			}
+			if in.UID == s.uid && !d.EnvHidden {
+				break // readable environment: its contents decide
 			}
 			if c := claim[a]; c != nil && c.key != o.key {
 				conflict[a] = true

@@ -81,7 +81,8 @@ every key.
 | --- | --- | --- | :---: | :---: |
 | [Claude Code](https://claude.com/claude-code) (CLI & Desktop) | ✅ Tested | session registry, `CLAUDE_CODE_SESSION_ID` | ✓ | ✓ |
 | [Codex](https://github.com/openai/codex) (CLI & Desktop) | ✅ Tested | `CODEX_THREAD_ID` | ✓ | ✓ |
-| [pi](https://github.com/earendil-works/pi) | 🧪 Untested | `PI_SESSION_ID`, process directory | ✓ | ✓ |
+| [pi](https://github.com/earendil-works/pi) | ✅ Tested | `PI_SESSION_ID`, process directory | ✓ | ✓ |
+| [omp](https://github.com/can1357/oh-my-pi) | 🧪 Untested | `PI_SESSION_ID`, process directory | ✓ | ✓ |
 | [opencode](https://github.com/sst/opencode) | 🧪 Untested | `OPENCODE_SESSION_ID` | ✓ | — |
 | [Qwen Code](https://github.com/QwenLM/qwen-code) | 🧪 Untested | session locks, `QWEN_CODE_SESSION_ID` | ✓ | ✓ |
 | [Goose](https://github.com/block/goose) | 🧪 Untested | `AGENT_SESSION_ID` | ✓ | — |

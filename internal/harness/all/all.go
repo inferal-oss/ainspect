@@ -12,6 +12,7 @@ import (
 	"github.com/inferal-oss/ainspect/internal/harness/codex"
 	"github.com/inferal-oss/ainspect/internal/harness/gemini"
 	"github.com/inferal-oss/ainspect/internal/harness/goose"
+	"github.com/inferal-oss/ainspect/internal/harness/omp"
 	"github.com/inferal-oss/ainspect/internal/harness/opencode"
 	"github.com/inferal-oss/ainspect/internal/harness/pi"
 	"github.com/inferal-oss/ainspect/internal/harness/qwen"
@@ -23,7 +24,7 @@ import (
 func Builtins() []harness.Harness {
 	return []harness.Harness{
 		claude.New(agents.ClaudeDir()), codex.New(agents.CodexDir()),
-		pi.New(), opencode.New(), qwen.New(), goose.New(), gemini.New(), antigravity.New(),
+		pi.New(), omp.New(), opencode.New(), qwen.New(), goose.New(), gemini.New(), antigravity.New(),
 	}
 }
 
