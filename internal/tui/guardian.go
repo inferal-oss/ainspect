@@ -52,26 +52,41 @@ func (m *model) applyAccent() {
 	}
 }
 
-// guardianBanner is a one-line alert shown while memory is under pressure,
-// shortly after an intervention, or while interventions are in effect.
-func (m *model) guardianBanner(w int) string {
+// banner is a one-line strip above the chats for transient messages (goto,
+// pause, guardian toggles) and for guardian alerts: memory under pressure,
+// a recent intervention, or interventions still in effect. The help bar at
+// the bottom is never displaced.
+func (m *model) banner(w int) string {
+	var msg string
+	if m.status != "" && time.Since(m.statusAt) < 6*time.Second {
+		msg = m.status
+	}
 	st := m.guard.Status()
 	ivs := m.guard.Interventions()
 	last, hasLast := m.guard.LastAction()
 	recent := hasLast && time.Since(last.Time) < time.Minute
 	if st.Level == guardian.LevelOK && len(ivs) == 0 && !recent {
-		return ""
+		if msg == "" {
+			return ""
+		}
+		style := lipgloss.NewStyle().Background(theme.SelBg).Foreground(colOK).Bold(true)
+		if m.statusErr {
+			style = style.Foreground(colErr)
+		}
+		return style.Render(fit(" "+msg+" ", w))
 	}
-	mode := "guardian OFF"
-	if m.guard.Act {
-		mode = "guardian ON"
+	// Armed is shown by the UI colour; only say so when disarmed.
+	head := fmt.Sprintf(" ⛨ memory %s", st.Level)
+	if !m.guard.Act {
+		head = " ⛨ guardian off · memory " + st.Level.String()
 	}
-	head := fmt.Sprintf(" ⛨ %s · memory %s", mode, st.Level)
 	if len(ivs) > 0 {
 		head += fmt.Sprintf(" · %d active", len(ivs))
 	}
 	parts := []string{head}
-	if recent {
+	if msg != "" {
+		parts = append(parts, msg)
+	} else if recent {
 		parts = append(parts, last.Message)
 	}
 	parts = append(parts, st.Reason)

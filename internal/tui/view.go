@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -74,7 +73,7 @@ func (m *model) render() string {
 	if avail >= 24 {
 		topH = min(max(avail/4, 6), 10)
 	}
-	banner := m.guardianBanner(w)
+	banner := m.banner(w)
 	if banner != "" {
 		avail--
 	}
@@ -460,13 +459,6 @@ func (m *model) detailPanel(w, y0, h int) string {
 }
 
 func (m *model) footer(w int) string {
-	if m.status != "" && time.Since(m.statusAt) < 6*time.Second {
-		st := lipgloss.NewStyle().Foreground(colOK)
-		if m.statusErr {
-			st = lipgloss.NewStyle().Foreground(colErr)
-		}
-		return fit(" "+st.Render(m.status), w)
-	}
 	if m.filtering {
 		return fit(" "+styleKey.Render("/")+m.filter+"▏ "+styleDim.Render("enter apply · esc clear"), w)
 	}
