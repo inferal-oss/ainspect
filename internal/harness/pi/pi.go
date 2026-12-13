@@ -75,12 +75,16 @@ func (h *Harness) Color() string        { return "#c678dd" }
 func (h *Harness) SessionEnv() []string { return []string{"PI_SESSION_ID"} }
 
 // isPi recognises a pi process: the compiled binary, or node running the
-// npm package's CLI.
+// npm package's CLI. omp's package path also contains "pi-coding-agent",
+// so it is excluded here (the omp harness claims it).
 func isPi(p harness.Process) bool {
 	if filepath.Base(p.Exe) == "pi" {
 		return true
 	}
 	for _, a := range p.Args[min(1, len(p.Args)):min(3, len(p.Args))] {
+		if strings.Contains(a, "oh-my-pi") {
+			continue
+		}
 		if strings.Contains(a, "pi-coding-agent") || filepath.Base(a) == "pi" {
 			return true
 		}
