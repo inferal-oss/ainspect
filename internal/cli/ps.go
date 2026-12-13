@@ -144,7 +144,14 @@ func printTable(snap *monitor.Snapshot, tree bool, hidden int) {
 				out("")
 			}
 			agent := lipgloss.NewStyle().Foreground(theme.AgentColor(g.Agent)).Bold(true)
-			title := agent.Render(kindMark(g.Kind)+" "+g.Agent) + "  " + psBold.Render(g.Title)
+			mark := kindMark(g.Kind)
+			if g.Inferred {
+				mark = "◌"
+			}
+			title := agent.Render(mark+" "+g.Agent) + "  " + psBold.Render(g.Title)
+			if g.Inferred {
+				title += psDim.Render("  (inferred from working directory)")
+			}
 			if g.Stopped > 0 {
 				title += "  " + lipgloss.NewStyle().Foreground(theme.Warn).Bold(true).Render(pausedLabel(g))
 			}

@@ -18,6 +18,8 @@ import (
 // CodexThread is the subset of Codex's thread metadata ainspect displays.
 type CodexThread struct {
 	ID         string
+	Rollout    string // transcript (rollout JSONL) path
+	CreatedAt  time.Time
 	Title      string
 	CWD        string
 	Model      string
@@ -48,6 +50,9 @@ type CodexStore struct {
 	cache   map[string]*CodexThread
 	fetched time.Time
 	ttl     time.Duration
+
+	active   []*CodexThread // recently updated threads, for cwd inference
+	activeAt time.Time
 }
 
 func NewCodexStore(dir string) *CodexStore {
@@ -128,10 +133,10 @@ func (c *CodexStore) query(ids []string) (map[string]*CodexThread, error) {
 		}
 		return fallback
 	}
-	q := fmt.Sprintf(`SELECT id, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s FROM threads WHERE id IN (%s)`,
+	q := fmt.Sprintf(`SELECT id, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s FROM threads WHERE id IN (%s)`,
 		pick("name", "''"), pick("title", "''"), pick("first_user_message", "''"),
 		pick("cwd", "''"), pick("model", "''"), pick("source", "''"), pick("originator", "''"),
-		pick("tokens_used", "0"), pick("updated_at_ms", "0"), pick("updated_at", "0"),
+		pick("tokens_used", "0"), pick("updated_at_ms", "0"), pick("updated_at", "0"), pick("rollout_path", "''"),
 		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","))
 	args := make([]any, len(ids))
 	for i, id := range ids {
@@ -147,7 +152,7 @@ func (c *CodexStore) query(ids []string) (map[string]*CodexThread, error) {
 		var t CodexThread
 		var name, title, first string
 		var updMS, upd int64
-		if err := rows.Scan(&t.ID, &name, &title, &first, &t.CWD, &t.Model, &t.Source, &t.Originator, &t.Tokens, &updMS, &upd); err != nil {
+		if err := rows.Scan(&t.ID, &name, &title, &first, &t.CWD, &t.Model, &t.Source, &t.Originator, &t.Tokens, &updMS, &upd, &t.Rollout); err != nil {
 			return nil, err
 		}
 		t.Title = firstNonEmpty(name, title, oneLine(first))
@@ -197,4 +202,41 @@ func oneLine(s string) string {
 		return string(r[:120]) + "…"
 	}
 	return s
+}
+
+// ActiveThreads returns threads updated within the given window, with their
+// working directories. Results are cached like Threads.
+func (c *CodexStore) ActiveThreads(within time.Duration) []*CodexThread {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.activeAt) < c.ttl {
+		return c.active
+	}
+	c.activeAt = time.Now()
+	c.active = nil
+	path := c.stateDB()
+	if path == "" {
+		return nil
+	}
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(500)&_pragma=query_only(1)"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	cutoff := time.Now().Add(-within)
+	rows, err := db.Query(`SELECT id, cwd, created_at FROM threads WHERE updated_at >= ? AND cwd != ''`, cutoff.Unix())
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t CodexThread
+		var created int64
+		if rows.Scan(&t.ID, &t.CWD, &created) == nil {
+			t.CreatedAt = time.Unix(created, 0)
+			c.active = append(c.active, &t)
+		}
+	}
+	return c.active
 }

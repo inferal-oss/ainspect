@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -381,35 +382,13 @@ func (m *model) inlineProcRow(p *monitor.Proc, c chatCols) string {
 
 func (m *model) detailPanel(w, y0, h int) string {
 	m.lay.procsTop, m.lay.procsBottom = y0, y0+h-1
-	m.lay.procsDataY = y0 + 3
+	m.lay.procsDataY = y0 + 4
 	g := m.selected()
 	if g == nil {
 		return box("processes", "", nil, w, h, m.focus == focusProcs)
 	}
 	inner := boxInner(w)
-	var info []string
-	if g.Kind == monitor.KindChat {
-		info = append(info, styleDim.Render("id ")+styleText.Render(g.ID))
-	}
-	if g.RootPID != 0 {
-		info = append(info, styleDim.Render("pid ")+styleText.Render(fmt.Sprint(g.RootPID)))
-	}
-	if g.CWD != "" {
-		info = append(info, styleDim.Render("cwd ")+styleText.Render(format.Path(g.CWD)))
-	}
-	if g.Model != "" {
-		info = append(info, styleDim.Render("model ")+styleText.Render(g.Model))
-	}
-	if g.Tokens > 0 {
-		info = append(info, styleDim.Render("tokens ")+styleText.Render(format.Count(g.Tokens)))
-	}
-	switch {
-	case g.Kind == monitor.KindChat && g.Desktop:
-		info = append(info, styleDim.Render("in ")+styleText.Render(desktopName(g.Agent)))
-	case g.TTY != "":
-		info = append(info, styleDim.Render("tty ")+styleText.Render(g.TTY))
-	}
-	body := []string{strings.Join(info, styleDim.Render("  ·  "))}
+	body := m.chatInfo(g, inner)
 
 	const wPID, wThr = 8, 5
 	net := m.snap.NetEnabled
@@ -425,7 +404,7 @@ func (m *model) detailPanel(w, y0, h int) string {
 	}
 	body = append(body, styleHeader.Render(hdr))
 
-	rows := h - 4
+	rows := h - 5
 	if m.procSel < m.procOffset {
 		m.procOffset = m.procSel
 	}
@@ -499,6 +478,9 @@ func agentLabel(g *monitor.Group) string {
 	case monitor.KindApp:
 		return "▣ " + g.Agent
 	}
+	if g.Inferred {
+		return "◌ " + g.Agent // attributed by working directory
+	}
 	return "● " + g.Agent
 }
 
@@ -561,4 +543,62 @@ func (m *model) procName(p *monitor.Proc) string {
 		return lipgloss.NewStyle().Foreground(theme.Codex).Bold(true).Render("↓ " + p.Name)
 	}
 	return styleText.Render(p.Name)
+}
+
+// chatInfo is the two-line header of the process pane: where the chat
+// lives and what it runs, then its working directory.
+func (m *model) chatInfo(g *monitor.Group, w int) []string {
+	where := ""
+	switch {
+	case g.Kind == monitor.KindChat && g.Desktop:
+		where = desktopName(g.Agent)
+	case g.TTY != "":
+		where = strings.TrimPrefix(g.TTY, "/dev/")
+	case g.Kind == monitor.KindApp:
+		where = "desktop app"
+	case g.Kind == monitor.KindHost:
+		where = "shared host"
+	}
+	var left []string
+	if where != "" {
+		chip := lipgloss.NewStyle().Background(theme.AgentColor(g.Agent)).Foreground(lipgloss.Color("#1b1f27")).Bold(true)
+		left = append(left, chip.Render(" "+where+" "))
+	}
+	if g.Model != "" {
+		left = append(left, styleText.Bold(true).Render(g.Model))
+	}
+	if g.Tokens > 0 {
+		left = append(left, styleText.Render(format.Count(g.Tokens))+styleDim.Render(" tokens"))
+	}
+	if g.Idle {
+		left = append(left, styleDim.Render("no running processes · last seen "+format.Ago(g.UpdatedAt, m.snap.Time)+" ago"))
+	}
+	if g.Inferred {
+		left = append(left, lipgloss.NewStyle().Foreground(colWarn).Render("◌ inferred from working directory"))
+	}
+	var right []string
+	if g.Kind == monitor.KindChat {
+		right = append(right, styleDim.Render("#")+styleText.Render(shortID(g.ID)))
+	}
+	if g.RootPID != 0 {
+		right = append(right, styleDim.Render("pid ")+styleText.Render(fmt.Sprint(g.RootPID)))
+	}
+	l := strings.Join(left, "   ")
+	r := strings.Join(right, styleDim.Render("  ·  "))
+	gap := w - lipgloss.Width(l) - lipgloss.Width(r)
+	line1 := l + strings.Repeat(" ", max(gap, 2)) + r
+
+	line2 := ""
+	if g.CWD != "" {
+		dir, base := filepath.Split(format.Path(g.CWD))
+		line2 = styleDim.Render("⌂ "+dir) + styleText.Bold(true).Render(base)
+	}
+	return []string{line1, line2}
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }

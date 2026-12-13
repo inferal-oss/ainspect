@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yrashk/ainspect/internal/agents"
@@ -61,8 +62,16 @@ type Group struct {
 	TTY           string // RootPID's controlling terminal
 	Desktop       bool   // hosted by a desktop app
 	HostSessionID string // Claude Desktop's session handle
+	Transcript    string // chat transcript (JSONL) path, when known
 
 	Procs []*Proc
+	// Idle marks a chat with no running processes, kept listed for Linger
+	// after it was last seen (Codex threads have no process of their own,
+	// so they would otherwise blink out between tool runs).
+	Idle bool
+	// Inferred marks a chat attributed by working directory only: none of
+	// its processes carried the thread ID in a readable form.
+	Inferred bool
 
 	CPUPct                float64
 	Mem                   uint64
@@ -122,8 +131,19 @@ type prevSample struct {
 // cachedDetails pairs a process's details with the command name they were
 // read under, so an exec (same PID and start time, new image) is noticed.
 type cachedDetails struct {
-	name string
-	d    *proc.Details
+	name   string
+	d      *proc.Details
+	failed bool
+}
+
+type knownClaude struct {
+	key proc.Key
+	cs  *agents.ClaudeSession
+}
+
+type recentGroup struct {
+	g    Group
+	seen time.Time
 }
 
 // Sampler keeps the state needed to compute rates between samples.
@@ -132,19 +152,24 @@ type Sampler struct {
 	claude string
 	codex  *agents.CodexStore
 
-	details  map[proc.Key]cachedDetails
-	prev     map[proc.Key]prevSample
-	prevTime time.Time
-	prevCPU  sys.CPUTimes
+	details map[proc.Key]cachedDetails
+
+	claudeLast map[int]knownClaude    // last good registry entry per live process
+	recent     map[string]recentGroup // chats seen lately, for lingering
+	prev       map[proc.Key]prevSample
+	prevTime   time.Time
+	prevCPU    sys.CPUTimes
 }
 
 func NewSampler() *Sampler {
 	return &Sampler{
-		uid:     os.Getuid(),
-		claude:  agents.ClaudeDir(),
-		codex:   agents.NewCodexStore(agents.CodexDir()),
-		details: map[proc.Key]cachedDetails{},
-		prev:    map[proc.Key]prevSample{},
+		uid:        os.Getuid(),
+		claude:     agents.ClaudeDir(),
+		codex:      agents.NewCodexStore(agents.CodexDir()),
+		details:    map[proc.Key]cachedDetails{},
+		claudeLast: map[int]knownClaude{},
+		recent:     map[string]recentGroup{},
+		prev:       map[proc.Key]prevSample{},
 	}
 }
 
@@ -155,6 +180,9 @@ type owner struct {
 	id    string
 	host  *agents.Host
 	pid   int
+	// inferred marks an owner guessed from the working directory rather
+	// than known from the environment or process tree.
+	inferred bool
 }
 
 // Sample takes one snapshot.
@@ -184,9 +212,11 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		if in.UID != s.uid {
 			continue
 		}
-		if c, ok := s.details[k]; !ok || c.name != in.Name {
-			d, _ := proc.LoadDetails(in.PID)
-			s.details[k] = cachedDetails{name: in.Name, d: d}
+		if c, ok := s.details[k]; !ok || c.name != in.Name || c.failed {
+			d, err := proc.LoadDetails(in.PID)
+			// A failed read (e.g. mid-exec) is retried on the next sample
+			// rather than cached for the life of the process.
+			s.details[k] = cachedDetails{name: in.Name, d: d, failed: err != nil}
 		}
 	}
 	for k := range s.details {
@@ -205,7 +235,22 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 			delete(claudeByPID, pid)
 		}
 	}
+	// Claude rewrites its registry file on every status change; a read that
+	// lands mid-write must not make the session vanish for a sample.
+	for pid, known := range s.claudeLast {
+		in := byPID[pid]
+		switch {
+		case in == nil || in.Key() != known.key:
+			delete(s.claudeLast, pid)
+		case claudeByPID[pid] == nil:
+			claudeByPID[pid] = known.cs
+		}
+	}
+	for pid, cs := range claudeByPID {
+		s.claudeLast[pid] = knownClaude{key: byPID[pid].Key(), cs: cs}
+	}
 	owners := s.attribute(byPID, claudeByPID, detailsOf)
+	s.inferByCWD(byPID, owners)
 
 	var netCounters map[int]netstat.Counters
 	if snap.NetEnabled {
@@ -253,7 +298,11 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		g := groups[o.key]
 		if g == nil {
 			g = s.newGroup(o, claudeByPID)
+			g.Inferred = o.inferred
 			groups[o.key] = g
+		}
+		if !o.inferred {
+			g.Inferred = false
 		} else if g.RootPID == 0 && o.pid != 0 {
 			// Several owners can share a key (e.g. a codex thread's hosted
 			// processes and a daemonised one); keep whichever knows the root.
@@ -287,6 +336,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		orderTree(g)
 		snap.Groups = append(snap.Groups, g)
 	}
+	snap.Groups = append(snap.Groups, s.linger(groups, now)...)
 	sort.Slice(snap.Groups, func(i, j int) bool { return snap.Groups[i].CPUPct > snap.Groups[j].CPUPct })
 
 	if c, err := sys.ReadCPU(); err == nil {
@@ -311,6 +361,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 //  5. otherwise it inherits its parent's host/app attribution, if any.
 func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.ClaudeSession, detailsOf func(*proc.Info) *proc.Details) map[int]*owner {
 	memo := make(map[int]*owner, len(byPID))
+	own := map[int]bool{} // owner derived from the process itself, not inherited
 	visiting := map[int]bool{}
 	var resolve func(pid int) *owner
 	resolve = func(pid int) *owner {
@@ -327,6 +378,7 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 		var o *owner
 		if cs := claude[pid]; cs != nil {
 			o = &owner{key: "claude:" + cs.SessionID, agent: "claude", kind: KindChat, id: cs.SessionID, pid: pid}
+			own[pid] = true
 		}
 		var parent *owner
 		if o == nil {
@@ -336,8 +388,7 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 			}
 		}
 		if o == nil && in.UID == s.uid {
-			d := detailsOf(in)
-			if d != nil {
+			if d := detailsOf(in); d != nil {
 				if id := d.Env["CODEX_THREAD_ID"]; id != "" {
 					o = &owner{key: "codex:" + id, agent: "codex", kind: KindChat, id: id}
 					if parent != nil && parent.kind == KindHost && parent.agent == "codex" {
@@ -353,6 +404,7 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 						o = &owner{key: "host:" + itoa(pid), agent: h.Agent, kind: KindHost, id: itoa(pid), host: h, pid: pid}
 					}
 				}
+				own[pid] = o != nil
 			}
 		}
 		if o == nil {
@@ -361,9 +413,62 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 		memo[pid] = o
 		return o
 	}
-	out := map[int]*owner{}
 	for pid := range byPID {
-		if o := resolve(pid); o != nil {
+		resolve(pid)
+	}
+
+	// macOS hides the environment of Apple platform binaries (/bin/zsh,
+	// /usr/bin/make, …), so the shell a Codex thread ran a command in can
+	// look ownerless while the cargo beneath it carries CODEX_THREAD_ID.
+	// Claim such ancestors for the chat found below them. Only processes
+	// whose environment is unreadable qualify: a readable environment
+	// without the chat variable proves a process is not part of that chat,
+	// which keeps the user's own shells and terminals out.
+	claim := map[int]*owner{}
+	conflict := map[int]bool{}
+	for pid, o := range memo {
+		if o == nil || o.kind != KindChat || !own[pid] || claude[pid] != nil {
+			continue
+		}
+		for a, depth := byPID[pid].PPID, 0; a > 1 && depth < 64; depth++ {
+			in := byPID[a]
+			if in == nil || own[a] || (memo[a] != nil && memo[a].kind == KindChat) {
+				break
+			}
+			if d := detailsOf(in); in.UID == s.uid && d != nil && !d.EnvHidden {
+				break
+			}
+			if c := claim[a]; c != nil && c.key != o.key {
+				conflict[a] = true
+			} else {
+				claim[a] = o
+			}
+			a = in.PPID
+		}
+	}
+	for a, o := range claim {
+		if !conflict[a] {
+			memo[a] = o
+		}
+	}
+	// Processes that only inherited an owner follow a parent that is now in
+	// a chat (siblings of the process that revealed the chat).
+	for changed := len(claim) > 0; changed; {
+		changed = false
+		for pid, in := range byPID {
+			if own[pid] {
+				continue
+			}
+			if p := memo[in.PPID]; p != nil && p.kind == KindChat && (memo[pid] == nil || memo[pid].kind != KindChat) {
+				memo[pid] = p
+				changed = true
+			}
+		}
+	}
+
+	out := map[int]*owner{}
+	for pid, o := range memo {
+		if o != nil {
 			out[pid] = o
 		}
 	}
@@ -427,6 +532,7 @@ func (s *Sampler) enrichCodex(groups map[string]*Group) {
 			continue
 		}
 		g.Title, g.CWD, g.Model, g.Tokens, g.UpdatedAt = t.Title, t.CWD, t.Model, t.Tokens, t.UpdatedAt
+		g.Transcript = t.Rollout
 	}
 	for _, g := range groups {
 		if g.Title == "" {
@@ -502,3 +608,98 @@ func shortID(id string) string {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Linger is how long a chat stays listed after its last process exits.
+const Linger = 3 * time.Minute
+
+// linger records live chats and returns idle placeholders for chats seen
+// within Linger that have no processes right now.
+func (s *Sampler) linger(live map[string]*Group, now time.Time) []*Group {
+	for key, g := range live {
+		if g.Kind == KindChat {
+			s.recent[key] = recentGroup{g: *g, seen: now}
+		}
+	}
+	var out []*Group
+	for key, r := range s.recent {
+		if live[key] != nil {
+			continue
+		}
+		if now.Sub(r.seen) > Linger {
+			delete(s.recent, key)
+			continue
+		}
+		g := Group{
+			Key: r.g.Key, Agent: r.g.Agent, Kind: r.g.Kind, ID: r.g.ID,
+			Title: r.g.Title, CWD: r.g.CWD, Model: r.g.Model, Tokens: r.g.Tokens,
+			UpdatedAt: r.g.UpdatedAt, RootPID: r.g.RootPID, TTY: r.g.TTY,
+			Desktop: r.g.Desktop, HostSessionID: r.g.HostSessionID, Transcript: r.g.Transcript,
+			Idle: true, Status: "idle",
+		}
+		if g.Agent == "claude" && g.RootPID != 0 {
+			g.Status = "ended" // the agent process itself is gone
+		}
+		if g.UpdatedAt.IsZero() || g.UpdatedAt.Before(r.seen) {
+			g.UpdatedAt = r.seen
+		}
+		out = append(out, &g)
+	}
+	return out
+}
+
+// inferByCWD attributes Codex tool runs that carry no readable thread ID
+// (every process in them is an Apple binary with a hidden environment) to
+// the one recently active thread whose working directory contains theirs.
+// Only the root of a tool run under a Codex host qualifies, it must have
+// started after the thread was created, and the match must be unique.
+func (s *Sampler) inferByCWD(byPID map[int]*proc.Info, owners map[int]*owner) {
+	var roots []int
+	for pid, o := range owners {
+		if o.kind == KindHost && o.agent == "codex" && o.pid != pid && byPID[pid].PPID == o.pid {
+			roots = append(roots, pid)
+		}
+	}
+	if len(roots) == 0 {
+		return
+	}
+	threads := s.codex.ActiveThreads(15 * time.Minute)
+	if len(threads) == 0 {
+		return
+	}
+	home, _ := os.UserHomeDir()
+	children := map[int][]int{}
+	for pid, in := range byPID {
+		children[in.PPID] = append(children[in.PPID], pid)
+	}
+	for _, r := range roots {
+		cwd, err := proc.CWD(r)
+		if err != nil || cwd == "/" || cwd == home {
+			continue
+		}
+		var match *agents.CodexThread
+		n := 0
+		for _, t := range threads {
+			if (cwd == t.CWD || strings.HasPrefix(cwd, strings.TrimSuffix(t.CWD, "/")+"/")) &&
+				!byPID[r].Start.Before(t.CreatedAt) {
+				match = t
+				n++
+			}
+		}
+		if n != 1 {
+			continue
+		}
+		host := owners[r]
+		o := &owner{key: "codex:" + match.ID, agent: "codex", kind: KindChat, id: match.ID, pid: host.pid, inferred: true}
+		var walk func(pid int)
+		walk = func(pid int) {
+			if owners[pid] != host {
+				return
+			}
+			owners[pid] = o
+			for _, c := range children[pid] {
+				walk(c)
+			}
+		}
+		walk(r)
+	}
+}

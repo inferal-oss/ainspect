@@ -122,9 +122,12 @@ func LoadDetails(pid int) (*Details, error) {
 	}
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 	if err != nil {
+		d.EnvHidden = true
 		return d, err
 	}
-	d.Env = filterEnv(splitNul(b))
+	env := splitNul(b)
+	d.Env = filterEnv(env)
+	d.EnvHidden = len(env) == 0
 	return d, nil
 }
 

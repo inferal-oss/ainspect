@@ -110,6 +110,7 @@ func LoadDetails(pid int) (*Details, error) {
 		env = append(env, s)
 	}
 	d.Env = filterEnv(env)
+	d.EnvHidden = len(env) == 0
 	return d, nil
 }
 

@@ -36,6 +36,9 @@ type Details struct {
 	Args []string
 	// Env contains only the variables listed in EnvKeys.
 	Env map[string]string
+	// EnvHidden is set when the environment could not be read at all. macOS
+	// hides it for Apple platform binaries (/bin/zsh, /usr/bin/make, …).
+	EnvHidden bool
 }
 
 // Usage holds cumulative resource counters for a process.
