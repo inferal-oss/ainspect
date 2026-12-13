@@ -60,8 +60,9 @@ func List() ([]Info, error) {
 			Name:  string(name),
 			Start: time.Unix(int64(st.Sec), int64(st.Usec)*1000),
 			TTY:   ttyDev(kp.Eproc.Tdev),
-			// SSTOP from <sys/proc.h>.
+			// SSTOP and SZOMB from <sys/proc.h>.
 			Stopped: kp.Proc.P_stat == 4,
+			Zombie:  kp.Proc.P_stat == 5,
 		})
 	}
 	return out, nil

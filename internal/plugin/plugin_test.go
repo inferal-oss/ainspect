@@ -23,7 +23,7 @@ func TestDiscoverDescribeSessions(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin") // keep the user's own plugins out
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	writePlugin(t, dir, "demo", `case "$1" in
-describe) echo '{"protocol":1,"name":"demo","color":"#ff8800","session_env":["DEMO_SESSION_ID"],"hosts":[{"exe":"demo-server","label":"demo server"}]}' ;;
+describe) echo '{"protocol":1,"name":"demo","color":"#ff8800","session_env":["DEMO_SESSION_ID"],"hosts":[{"exe":"demo-server","label":"demo server"}],"resume":["demo","--resume={id}"]}' ;;
 sessions) echo '{"sessions":[{"id":"s1","pid":4242,"title":"Fix the build","cwd":"/tmp","status":"busy","model":"m1","tokens":12,
   "updated_at":"2026-12-12T10:00:00Z","transcript":{"path":"/tmp/s1.jsonl"},"goto":{"url":"demo://s1"},
   "subagents":[{"id":"a","name":"tester","type":"test","running":true}]}]}' ;;
@@ -63,5 +63,8 @@ esac`)
 	if s.PID != 4242 || s.Title != "Fix the build" || s.Goto.URL != "demo://s1" || s.Transcript.Path != "/tmp/s1.jsonl" ||
 		len(s.Subagents) != 1 || !s.Subagents[0].Running || s.UpdatedAt.IsZero() {
 		t.Fatalf("session %+v", s)
+	}
+	if got := (&Harness{p: p}).ResumeCommand("s1"); strings.Join(got, " ") != "demo --resume=s1" {
+		t.Fatalf("resume %v", got)
 	}
 }

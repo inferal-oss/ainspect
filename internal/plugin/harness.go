@@ -31,6 +31,16 @@ func (h *Harness) Plugin() *Plugin      { return h.p }
 func (h *Harness) SessionEnv() []string { return h.p.Desc.SessionEnv }
 func (h *Harness) Color() string        { return h.p.Desc.Color }
 
+// ResumeCommand is the plugin's resume template with the session ID filled
+// in, or nil when it has none.
+func (h *Harness) ResumeCommand(id string) []string {
+	var out []string
+	for _, a := range h.p.Desc.Resume {
+		out = append(out, strings.ReplaceAll(a, "{id}", id))
+	}
+	return out
+}
+
 func (h *Harness) Host(p harness.Process) *harness.Host {
 	base := filepath.Base(p.Exe)
 	for _, m := range h.p.Desc.Hosts {
@@ -86,7 +96,8 @@ func (h *Harness) Describe(ctx context.Context, ids []string) map[string]harness
 func (h *Harness) convert(s Session) harness.Session {
 	hs := harness.Session{
 		ID: s.ID, RootPID: s.PID, Title: s.Title, CWD: s.CWD, Status: s.Status, Model: s.Model,
-		Tokens: s.Tokens, UpdatedAt: s.UpdatedAt, ParentID: s.ParentID, Goto: s.Goto, ListIdle: true,
+		Tokens: s.Tokens, UpdatedAt: s.UpdatedAt, ParentID: s.ParentID, Goto: s.Goto, ListIdle: !s.Ended,
+		Ended: s.Ended,
 	}
 	if s.PID <= 1 {
 		hs.RootPID = 0

@@ -173,7 +173,12 @@ func printTable(snap *monitor.Snapshot, tree bool, hidden int) {
 			if g.Tokens > 0 {
 				meta = append(meta, format.Count(g.Tokens)+" tokens")
 			}
-			if g.UpdatedAt.Unix() > 0 {
+			switch {
+			case g.Ended && g.UpdatedAt.Unix() > 0:
+				meta = append(meta, "agent exited · last active "+format.Ago(g.UpdatedAt, snap.Time)+" ago")
+			case g.Ended:
+				meta = append(meta, "agent exited")
+			case g.UpdatedAt.Unix() > 0:
 				meta = append(meta, "seen "+format.Ago(g.UpdatedAt, snap.Time)+" ago")
 			}
 			switch {
@@ -184,6 +189,14 @@ func printTable(snap *monitor.Snapshot, tree bool, hidden int) {
 			}
 			if len(meta) > 0 {
 				out("  " + psDim.Render(strings.Join(meta, " · ")))
+			}
+			if g.Ended {
+				id := shortID(g.ID)
+				hint := "left over: ainspect kill " + id + " ends them"
+				if len(g.Resume) > 0 {
+					hint += " · ainspect goto " + id + " resumes the chat"
+				}
+				out("  " + lipgloss.NewStyle().Foreground(theme.Warn).Render(hint))
 			}
 
 			sum := rpad("Σ", wPID) +
@@ -204,6 +217,9 @@ func printTable(snap *monitor.Snapshot, tree bool, hidden int) {
 				cmd := psDim.Render(p.Tree) + psText.Render(p.Name) + psDim.Render(p.Args())
 				if p.Stopped {
 					cmd = psDim.Render(p.Tree) + lipgloss.NewStyle().Foreground(theme.Warn).Render("⏸ "+p.Name) + psDim.Render(p.Args())
+				}
+				if len(p.Listen) > 0 {
+					cmd += lipgloss.NewStyle().Foreground(theme.Warn).Render("  listening " + format.Ports(p.Listen))
 				}
 				if p.Idle() {
 					row = psDim.Render(ansi.Strip(row))
@@ -232,7 +248,7 @@ func stateStyle(s string) lipgloss.Style {
 	switch s {
 	case "busy", "active", "working":
 		return lipgloss.NewStyle().Foreground(theme.OK)
-	case "orphaned", "waiting", "paused":
+	case "orphaned", "waiting", "paused", "ended":
 		return lipgloss.NewStyle().Foreground(theme.Warn)
 	}
 	return psDim
@@ -275,4 +291,11 @@ func pausedLabel(g *monitor.Group) string {
 		return "⏸ paused"
 	}
 	return fmt.Sprintf("⏸ %d/%d paused", g.Stopped, len(g.Procs))
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }

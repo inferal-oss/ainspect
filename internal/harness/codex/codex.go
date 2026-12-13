@@ -30,6 +30,9 @@ func (h *Harness) Name() string         { return "codex" }
 func (h *Harness) Color() string        { return "#7aa2f7" }
 func (h *Harness) SessionEnv() []string { return []string{"CODEX_THREAD_ID"} }
 
+// ResumeCommand reopens a thread in the Codex CLI.
+func (h *Harness) ResumeCommand(id string) []string { return []string{"codex", "resume", id} }
+
 func (h *Harness) Host(p harness.Process) *harness.Host {
 	base := filepath.Base(p.Exe)
 	switch {

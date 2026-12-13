@@ -47,6 +47,9 @@ type Proc struct {
 	Stopped bool // suspended (SIGSTOP)
 	// CPUs is the CPU list a pinned process may run on (Linux), "" if any.
 	CPUs string
+	// Listen lists the TCP ports the process listens on; only read for
+	// leftovers of ended chats.
+	Listen []int `json:",omitempty"`
 }
 
 // Group aggregates the processes belonging to one chat, host or app.
@@ -90,6 +93,10 @@ type Group struct {
 	Subagents []Subagent
 	// ParentKey is the spawning chat's key, for subagents that are chats.
 	ParentKey string
+	// Ended marks a chat whose agent has exited while processes it started
+	// still run. Resume, when known, reopens the chat in a terminal.
+	Ended  bool
+	Resume []string `json:",omitempty"`
 
 	CPUPct                float64
 	Mem                   uint64
@@ -175,6 +182,7 @@ type Sampler struct {
 	projects map[string]Project       // by working directory
 	synced   map[string]syncedSession // this sample's live sessions, by key
 	recent   map[string]recentGroup   // chats seen lately, for lingering
+	ended    map[string]bool          // chats the harness reported ended last sample
 	prev     map[proc.Key]prevSample
 	prevTime time.Time
 	prevCPU  sys.CPUTimes
@@ -198,6 +206,7 @@ func NewSamplerWith(hs []harness.Harness) *Sampler {
 		details:   map[proc.Key]cachedDetails{},
 		projects:  map[string]Project{},
 		recent:    map[string]recentGroup{},
+		ended:     map[string]bool{},
 		prev:      map[proc.Key]prevSample{},
 	}
 	for _, h := range hs {
@@ -417,6 +426,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 
 	s.addIdleSessions(groups)
 	s.describe(ctx, groups)
+	s.markEnded(groups, byPID)
 	linkSubagents(groups, now)
 	for _, g := range groups {
 		if g.Kind == KindChat {
@@ -703,7 +713,7 @@ func (s *Sampler) linger(live map[string]*Group, now time.Time) []*Group {
 			TranscriptFormat: r.g.TranscriptFormat, Goto: r.g.Goto, Subagents: r.g.Subagents,
 			Idle: true, Status: "idle", Project: r.g.Project, ParentKey: r.g.ParentKey,
 		}
-		if g.RootIsAgent {
+		if g.RootIsAgent || r.g.Ended {
 			g.Status = "ended" // the agent process itself is gone
 		}
 		if g.UpdatedAt.IsZero() || g.UpdatedAt.Before(r.seen) {

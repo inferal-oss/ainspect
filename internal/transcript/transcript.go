@@ -244,3 +244,25 @@ func parseAinspect(line string) []Entry {
 	}
 	return []Entry{{Time: l.Time, Kind: l.Kind, Title: l.Title, Text: l.Text, CallID: l.CallID, Error: l.Error}}
 }
+
+// ClaudeCWD returns the working directory last recorded in a Claude Code
+// transcript, from its tail.
+func ClaudeCWD(path string) string {
+	f, err := tail.Open(path, 256<<10)
+	if err != nil {
+		return ""
+	}
+	lines := f.Lines()
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.Contains(lines[i], `"cwd"`) {
+			continue
+		}
+		var e struct {
+			CWD string `json:"cwd"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &e) == nil && e.CWD != "" {
+			return e.CWD
+		}
+	}
+	return ""
+}

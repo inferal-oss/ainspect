@@ -20,6 +20,8 @@ type Info struct {
 	TTY int64
 	// Stopped is true for processes suspended by SIGSTOP/SIGTSTP.
 	Stopped bool
+	// Zombie is true for processes that exited but haven't been reaped.
+	Zombie bool
 }
 
 // Key identifies a process instance across PID reuse.

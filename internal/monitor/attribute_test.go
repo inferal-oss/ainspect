@@ -179,3 +179,62 @@ func TestHostsAnchorTheirSessions(t *testing.T) {
 		t.Fatalf("hosted session %+v", o)
 	}
 }
+
+type resumeHarness struct{ *fakeHarness }
+
+func (resumeHarness) ResumeCommand(id string) []string { return []string{"rooty", "--resume", id} }
+
+// TestEndedChats: a chat the harness reports ended is only marked so on
+// the second sample in a row, never while a live host anchors it, and
+// gets its resume command.
+func TestEndedChats(t *testing.T) {
+	h := resumeHarness{rootHarness()}
+	h.described = map[string]harness.Session{"gone": {ID: "gone", Ended: true}, "hosted": {ID: "hosted", Ended: true}}
+	s := NewSamplerWith([]harness.Harness{h})
+	byPID := map[int]*proc.Info{70: {PID: 70}}
+	groups := func() map[string]*Group {
+		gs := map[string]*Group{
+			"rooty:gone":   {Key: "rooty:gone", Agent: "rooty", Kind: KindChat, ID: "gone", Procs: []*Proc{{PID: 80}}},
+			"rooty:hosted": {Key: "rooty:hosted", Agent: "rooty", Kind: KindChat, ID: "hosted", RootPID: 70, Procs: []*Proc{{PID: 81}}},
+		}
+		s.describe(context.Background(), gs)
+		s.markEnded(gs, byPID)
+		return gs
+	}
+	if g := groups()["rooty:gone"]; g.Ended {
+		t.Fatal("ended on the first report")
+	}
+	gs := groups()
+	if g := gs["rooty:gone"]; !g.Ended || g.Status != "ended" || len(g.Resume) != 3 || g.Resume[2] != "gone" {
+		t.Fatalf("ended chat %+v", g)
+	}
+	if g := gs["rooty:hosted"]; g.Ended {
+		t.Fatal("a chat anchored to a live host is not ended")
+	}
+}
+
+// TestEndedWhenNoAgentIsAlive: for a harness that can't say which sessions
+// are live, a chat known only from its session variable has ended once no
+// process of that harness is alive at all, never while one is.
+func TestEndedWhenNoAgentIsAlive(t *testing.T) {
+	s := NewSamplerWith([]harness.Harness{hostHarness()})
+	leftover := func() *Group {
+		return &Group{Key: "hosty:T", Agent: "hosty", Kind: KindChat, ID: "T", Procs: []*Proc{{PID: 90}}}
+	}
+	host := &Group{Key: "host:70", Agent: "hosty", Kind: KindHost, ID: "70", Procs: []*Proc{{PID: 70}}}
+	for i := 0; i < 2; i++ {
+		gs := map[string]*Group{"hosty:T": leftover(), "host:70": host}
+		s.markEnded(gs, map[int]*proc.Info{})
+		if gs["hosty:T"].Ended {
+			t.Fatal("ended while an agent process of the harness is alive")
+		}
+	}
+	var g *Group
+	for i := 0; i < 2; i++ {
+		g = leftover()
+		s.markEnded(map[string]*Group{"hosty:T": g}, map[int]*proc.Info{})
+	}
+	if !g.Ended || g.Status != "ended" {
+		t.Fatalf("leftover with no agent alive %+v", g)
+	}
+}

@@ -34,6 +34,8 @@ func TestSyncAndDescribe(t *testing.T) {
 	reg(300, "stale", "x", "derived", "cli", "") // PID reused by a later process
 	write(t, filepath.Join(dir, "projects", "-src-app", "cli.jsonl"),
 		`{"type":"ai-title","aiTitle":"Generated title"}`+"\n"+`{"type":"custom-title","customTitle":"Renamed by user"}`+"\n")
+	write(t, filepath.Join(dir, "projects", "-src-old", "gone.jsonl"),
+		`{"type":"user","cwd":"/src/old"}`+"\n"+`{"type":"ai-title","aiTitle":"Left a server running"}`+"\n"+`{"type":"assistant","cwd":"/src/old/web"}`+"\n")
 	write(t, filepath.Join(dir, "projects", "-src-app", "cli", "subagents", "agent-a1.meta.json"),
 		`{"agentType":"general-purpose","description":"review","name":"reviewer","finished":false}`)
 
@@ -57,7 +59,10 @@ func TestSyncAndDescribe(t *testing.T) {
 	if s := d["desk"]; s.Title != "My name" || !s.Desktop || s.Goto == nil || s.Goto.URL != "claude://code/continue?session=local_abc" {
 		t.Fatalf("desktop %+v", s)
 	}
-	if s := d["gone"]; s.Status != "orphaned" {
+	if s := d["gone"]; !s.Ended || s.Title != "Left a server running" || s.CWD != "/src/old/web" || s.UpdatedAt.IsZero() {
 		t.Fatalf("env-only session %+v", s)
+	}
+	if got := h.ResumeCommand("gone"); fmt.Sprint(got) != "[claude --resume gone]" {
+		t.Fatalf("resume %v", got)
 	}
 }

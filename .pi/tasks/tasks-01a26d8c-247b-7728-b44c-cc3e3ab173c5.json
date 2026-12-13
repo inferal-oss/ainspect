@@ -1,0 +1,77 @@
+{
+  "nextId": 14,
+  "tasks": [
+    {
+      "id": "8",
+      "subject": "Merge main into chat-state, resolve conflicts",
+      "description": "PR #2 branch conflicts with main (bdfe9b3, d7b1c8c ended-chats work) in internal/cli/ps.go and internal/tui/view.go. Merge upstream/main into chat-state and resolve.",
+      "status": "in_progress",
+      "activeForm": "Merging main into chat-state",
+      "metadata": {},
+      "blocks": [],
+      "blockedBy": [],
+      "createdAt": 1797187501102,
+      "updatedAt": 1797187502812
+    },
+    {
+      "id": "9",
+      "subject": "Fix review items 1-3: status clobbering",
+      "description": "chatState must not overwrite harness-reported status (Claude busy/idle), must skip g.Ended and g.Idle groups (markEnded + TUI filter depend on it), and synced idle sessions with zero UpdatedAt must not show working.",
+      "status": "pending",
+      "activeForm": "Fixing status clobbering",
+      "metadata": {},
+      "blocks": [],
+      "blockedBy": [],
+      "createdAt": 1797187501102,
+      "updatedAt": 1797187501102
+    },
+    {
+      "id": "10",
+      "subject": "Fix review item 4: notify zombies, reuse guardian Notify",
+      "description": "notify.Desktop Start()s without Wait → zombies. Drop internal/notify; reuse guardian.System.Notify (waits, timeout, osascript argv). Check internal/guardian/actuator.go API.",
+      "status": "pending",
+      "activeForm": "Fixing notify zombies",
+      "metadata": {},
+      "blocks": [],
+      "blockedBy": [],
+      "createdAt": 1797187501102,
+      "updatedAt": 1797187501102
+    },
+    {
+      "id": "11",
+      "subject": "Fix review item 5: subagent activity signal + doc thinking gap",
+      "description": "Long Claude subagent (Task) = open call, no own process, subagent writes separate file → false waiting. Use g.Subagents Running+fresh UpdatedAt as working signal. Model thinking >2min is unobservable → document.",
+      "status": "pending",
+      "activeForm": "Adding subagent activity signal",
+      "metadata": {},
+      "blocks": [],
+      "blockedBy": [],
+      "createdAt": 1797187501103,
+      "updatedAt": 1797187501103
+    },
+    {
+      "id": "12",
+      "subject": "Fix review item 7: scanner prune, tail scan, cooldown, banner hint",
+      "description": "Prune s.scanners when no live/lingering group references the path; Scan should read only the tail (Claude transcripts can be hundreds of MB); notify cooldown/hysteresis for 2-min boundary flapping; banner hint \"enter to go there\" is wrong (enter goes to selected chat).",
+      "status": "pending",
+      "activeForm": "Fixing scanner/notify details",
+      "metadata": {},
+      "blocks": [],
+      "blockedBy": [],
+      "createdAt": 1797187501103,
+      "updatedAt": 1797187501103
+    },
+    {
+      "id": "13",
+      "subject": "Gate, push, update PR #2 body + reply to review",
+      "description": "make check + make linux; commit; push chat-state; update PR body limitations (item 6: bg-process fallback both directions); post a reply comment summarizing fixes per review item.",
+      "status": "pending",
+      "activeForm": "Finishing PR #2 review response",
+      "metadata": {},
+      "blocks": [],
+      "blockedBy": [],
+      "createdAt": 1797187501103,
+      "updatedAt": 1797187501103
+    }
+  ]
+}

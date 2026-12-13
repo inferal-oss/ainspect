@@ -51,3 +51,10 @@ func TestTitleHints(t *testing.T) {
 		t.Errorf("no cwd: hints = %q, want none", hints)
 	}
 }
+
+func TestShellJoin(t *testing.T) {
+	got := shellJoin([]string{"claude", "--resume", "4f2c-9a", "it's here", ""})
+	if want := `claude --resume 4f2c-9a 'it'\''s here' ''`; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

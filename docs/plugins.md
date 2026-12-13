@@ -61,7 +61,8 @@ Static facts about your harness.
   "hosts": [
     { "exe": "example-server", "label": "example server" },
     { "path_contains": "/Example.app/", "kind": "app", "label": "Example.app" }
-  ]
+  ],
+  "resume": ["example", "--resume", "{id}"]
 }
 ```
 
@@ -73,6 +74,7 @@ Static facts about your harness.
 | `color` | | Hex colour for the agent's name. |
 | `session_env` | | Environment variables your harness sets, **to the session ID**, in every process it starts for a session. This is the most important field; see below. |
 | `hosts` | | Processes that serve several sessions at once. Match by executable name (`exe`) or a substring of its path (`path_contains`). `kind` is `host` (one process tree, the default) or `app` (a desktop app, all its processes grouped). |
+| `resume` | | The command that reopens an ended session, with `{id}` replaced by its ID. ainspect offers to run it in a new terminal tab, in the session's `cwd`. |
 
 #### Why `session_env` matters
 
@@ -126,9 +128,21 @@ The sessions that are live right now.
 | `transcript` | The session's log, for following it live (`o`). `format` is `ainspect` (below, the default), `claude` or `codex`. |
 | `goto` | How to bring the session to the front: `{"url": "…"}` is opened with `open`/`xdg-open`; `{"command": ["…"]}` is run as is. Without it, ainspect focuses the terminal tab the session's `pid` runs in. |
 | `subagents` | Agents running inside the session, listed under it. |
+| `ended` | The agent has exited but processes it started still run. Usually not needed: see below. |
 
 Every session you return is listed, even when none of its processes is
 running, so return only the sessions that are actually live.
+
+#### Ended sessions
+
+When an agent exits, commands it started (dev servers, watchers, builds) may
+keep running. ainspect marks such a session *ended*, lists what it left
+behind, and offers to end the leftovers or resume the session. It works
+this out by itself once no process of your harness is alive at all: no
+session `pid` and nothing matching `hosts`. While some are, a leftover
+can't be told from a command that merely detached, so nothing is marked.
+If your harness knows better (it keeps a registry of live sessions, say),
+keep returning the session with `"ended": true` while its processes remain.
 
 ### Transcript format
 

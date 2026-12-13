@@ -29,8 +29,11 @@ func isDry(ctx context.Context) bool { return ctx.Value(dryRunKey{}) != nil }
 
 // Go focuses the chat represented by g and describes what it did: the
 // harness's own way for desktop sessions, else the terminal tab it runs
-// in, else the harness's way if it has one.
+// in, else the harness's way if it has one. An ended chat is reopened.
 func Go(ctx context.Context, g *monitor.Group) (string, error) {
+	if g.Ended && len(g.Resume) > 0 {
+		return Resume(ctx, g)
+	}
 	if (g.Desktop || g.Kind == monitor.KindApp) && g.Goto != nil {
 		return follow(ctx, g.Goto)
 	}

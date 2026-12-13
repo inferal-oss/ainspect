@@ -448,6 +448,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	if m.opts.ShowHosts {
 		title = fmt.Sprintf("chats %d · hosts %d", nChats, len(m.groups)-nChats)
 	}
+	if m.hiddenEnded > 0 {
+		title += fmt.Sprintf(" · %d ended hidden (e)", m.hiddenEnded)
+	}
 	var right []string
 	if m.paused {
 		right = append(right, lipgloss.NewStyle().Foreground(colWarn).Render("paused"))
@@ -530,7 +533,11 @@ func (m *model) detailPanel(w, y0, h int) string {
 	for i := m.procOffset; i < len(g.Procs) && i < m.procOffset+rows; i++ {
 		p := g.Procs[i]
 		m.lay.procRows = append(m.lay.procRows, i)
-		cmd := styleDim.Render(p.Tree) + m.procName(p) + styleDim.Render(p.Args())
+		cmd := styleDim.Render(p.Tree) + m.procName(p)
+		if len(p.Listen) > 0 {
+			cmd += lipgloss.NewStyle().Foreground(colWarn).Render(" " + format.Ports(p.Listen))
+		}
+		cmd += styleDim.Render(p.Args())
 		cpu := padLeft(fmt.Sprintf("%.1f", p.CPUPct), wCPU)
 		mem := padLeft(format.Bytes(float64(p.Mem)), wMem)
 		nums := styleDim.Render(cpu + mem)
@@ -572,6 +579,9 @@ func (m *model) footer(w int) string {
 			styleKey.Render("k")+styleDim.Render(" keep & quit  ")+
 			styleKey.Render("esc")+styleDim.Render(" cancel"), w)
 	}
+	if m.confirm != nil {
+		return m.confirmFooter(w)
+	}
 	if m.prompt != nil {
 		return fit(" "+styleKey.Render(m.prompt.label)+m.prompt.value+"▏ "+styleDim.Render("enter apply · esc cancel"), w)
 	}
@@ -591,6 +601,9 @@ func (m *model) footer(w int) string {
 		keys = []keyHint{{"↑↓", "scroll"}, {"End/F", "follow"}, {"pgup/pgdn", "page"}, {"esc", "close"}}
 	case m.guardView:
 		keys = []keyHint{{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"G", "on/off"}, {"Y", "ARM"}, {"l/esc", "back"}}
+	case m.selected() != nil && m.selected().Ended:
+		keys = []keyHint{{"K", "end leftovers"}, {"enter", "resume…"}, {"↑↓", "select"}, {"o", "log"}, {"z", "pause"},
+			{"G", "guardian"}, {"/", "filter"}, {"tab", "procs"}}
 	default:
 		keys = []keyHint{{"↑↓", "select"}, {"enter", "go to"}, {"o", "log"}, {"t", "subagents"}, {"z", "pause"},
 			{"G", "guardian"}, {"/", "filter"}, {"tab", "procs"}, {"s", "sched"}, {"P", "projects"}, {"a", "pin"}, {"f", "freeze"}}
@@ -665,6 +678,10 @@ func stateStyle(g *monitor.Group) lipgloss.Style {
 		return lipgloss.NewStyle().Foreground(colOK)
 	case "orphaned", "waiting", "paused":
 		return lipgloss.NewStyle().Foreground(colWarn)
+	case "ended":
+		if g.Ended {
+			return lipgloss.NewStyle().Foreground(colWarn)
+		}
 	}
 	return styleDim
 }
@@ -727,6 +744,20 @@ func (m *model) chatInfo(g *monitor.Group, w int) []string {
 	}
 	if g.Idle {
 		left = append(left, styleDim.Render("no running processes · last seen "+format.Ago(g.UpdatedAt, m.snap.Time)+" ago"))
+	}
+	if g.Ended {
+		warn := lipgloss.NewStyle().Foreground(colWarn)
+		chip := lipgloss.NewStyle().Background(colWarn).Foreground(lipgloss.Color("#1b1f27")).Bold(true)
+		left = append(left[:0], chip.Render(" agent exited "))
+		info := "left over"
+		if !g.UpdatedAt.IsZero() {
+			info += " · last active " + format.Ago(g.UpdatedAt, m.snap.Time) + " ago"
+		}
+		hint := "K ends them"
+		if len(g.Resume) > 0 {
+			hint += " · enter resumes the chat"
+		}
+		left = append(left, warn.Render(info), styleKey.Render(hint))
 	}
 	if g.Inferred {
 		left = append(left, lipgloss.NewStyle().Foreground(colWarn).Render("◌ inferred from working directory"))
@@ -909,13 +940,14 @@ var helpSections = []struct {
 }{
 	{"Chats", []helpKey{
 		{[]string{"↑", "↓"}, "select (or click, wheel)"},
-		{[]string{"enter"}, "go to the chat's tab or window (or double-click)"},
+		{[]string{"enter"}, "go to the chat's tab or window (or double-click); an ended chat: asks to reopen it"},
 		{[]string{"o"}, "follow its log; on a process, its output"},
 		{[]string{"t"}, "show subagents under their chats"},
 		{[]string{"P"}, "group by project"},
 		{[]string{"tab"}, "chats ⇄ process pane"},
 		{[]string{"/"}, "filter by title, folder, id, agent, model"},
 		{[]string{"h"}, "show or hide shared hosts and apps"},
+		{[]string{"e"}, "show or hide ended chats with nothing left running"},
 	}},
 	{"Sorting", []helpKey{
 		{[]string{"←", "→"}, "change sort (or click a column header)"},
@@ -925,6 +957,7 @@ var helpSections = []struct {
 	}},
 	{"Actions", []helpKey{
 		{[]string{"z"}, "pause / resume (a process: with its children)"},
+		{[]string{"K"}, "end an ended chat's leftovers, or (process pane) one tool run"},
 		{[]string{"a"}, "pin / unpin (macOS: efficiency cores)"},
 		{[]string{"s"}, "scheduling: wait %, IPC, P-core share"},
 	}},

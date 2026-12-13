@@ -1,9 +1,11 @@
 package proc
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -55,5 +57,18 @@ func TestStdioTargets(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("did not find our end of the child's stderr pipe")
+	}
+}
+
+// TestListenPorts listens on a port and finds it among our own sockets.
+func TestListenPorts(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	if got := ListenPorts(os.Getpid()); !slices.Contains(got, port) {
+		t.Fatalf("listening on %d, found %v", port, got)
 	}
 }

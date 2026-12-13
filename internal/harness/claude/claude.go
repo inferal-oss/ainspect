@@ -38,6 +38,9 @@ type title struct {
 	size    int64
 	title   string
 	checked time.Time
+	// cwd is the last working directory recorded, read at cwdSize.
+	cwd     string
+	cwdSize int64
 }
 
 type subCache struct {
@@ -100,7 +103,7 @@ func (h *Harness) Sync(_ context.Context, procs map[int]harness.Process) []harne
 
 // Describe fills in sessions from the registry and their transcripts.
 // Sessions known only from a process's environment, whose claude process
-// is gone, are reported as orphaned.
+// is gone, are reported as ended.
 func (h *Harness) Describe(_ context.Context, ids []string) map[string]harness.Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -108,7 +111,7 @@ func (h *Harness) Describe(_ context.Context, ids []string) map[string]harness.S
 	for _, id := range ids {
 		cs := h.sessions[id]
 		if cs == nil {
-			out[id] = harness.Session{ID: id, Status: "orphaned", Transcript: h.transcript(id)}
+			out[id] = h.ended(id)
 			continue
 		}
 		s := harness.Session{
@@ -133,6 +136,27 @@ func (h *Harness) Describe(_ context.Context, ids []string) map[string]harness.S
 	}
 	return out
 }
+
+// ended describes a session whose claude process has exited, from its
+// transcript: its title, last directory and last activity.
+func (h *Harness) ended(id string) harness.Session {
+	s := harness.Session{ID: id, Ended: true, Transcript: h.transcript(id)}
+	s.Title = h.title(id)
+	if p := s.Transcript.Path; p != "" {
+		if fi, err := os.Stat(p); err == nil {
+			s.UpdatedAt = fi.ModTime()
+		}
+		t := h.titles[id]
+		if t.cwd == "" || t.cwdSize != t.size {
+			t.cwd, t.cwdSize = transcript.ClaudeCWD(p), t.size
+		}
+		s.CWD = t.cwd
+	}
+	return s
+}
+
+// ResumeCommand reopens a session in Claude Code.
+func (h *Harness) ResumeCommand(id string) []string { return []string{"claude", "--resume", id} }
 
 func (h *Harness) transcript(id string) harness.Transcript {
 	t := h.titles[id]

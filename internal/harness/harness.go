@@ -111,6 +111,18 @@ type Session struct {
 
 	// ListIdle keeps the session listed even when no process belongs to it.
 	ListIdle bool
+
+	// Ended marks a session whose agent process has exited while processes
+	// it started still run: leftovers nobody is waiting on.
+	Ended bool
+}
+
+// Resumer is implemented by harnesses that can reopen an ended session in
+// a terminal.
+type Resumer interface {
+	// ResumeCommand is the command that reopens session id in its working
+	// directory, e.g. ["claude", "--resume", id].
+	ResumeCommand(id string) []string
 }
 
 // Transcript points at a session's log.

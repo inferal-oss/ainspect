@@ -8,6 +8,7 @@ package proc
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <string.h>
+#include <arpa/inet.h>
 
 static int ainspect_listfds(int pid, struct proc_fdinfo *buf, int size) {
 	return proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buf, size);
@@ -40,6 +41,16 @@ static int ainspect_pipe(int pid, int fd, unsigned long long *handle, unsigned l
 	*peer = pi.pipeinfo.pipe_peerhandle;
 	*write = (pi.pfi.fi_openflags & FWRITE) != 0;
 	return 0;
+}
+
+// ainspect_listen returns the local port of a listening TCP socket, or -1.
+static int ainspect_listen(int pid, int fd) {
+	struct socket_fdinfo si;
+	int n = proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, &si, sizeof(si));
+	if (n != sizeof(si)) return -1;
+	if (si.psi.soi_kind != SOCKINFO_TCP) return -1;
+	if (si.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) return -1;
+	return ntohs(si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
 }
 */
 import "C"
@@ -90,6 +101,9 @@ func FDs(pid int) ([]FD, error) {
 			}
 		case C.PROX_FDTYPE_SOCKET:
 			fd.Type = FDSocket
+			if port := C.ainspect_listen(C.int(pid), fi.proc_fd); port >= 0 {
+				fd.Listen = int(port)
+			}
 		}
 		out = append(out, fd)
 	}
@@ -109,3 +123,6 @@ func CWD(pid int) (string, error) {
 	}
 	return C.GoString(&path[0]), nil
 }
+
+// resolveListen is a no-op: FDs already reads listening ports on macOS.
+func resolveListen(fds []FD) []FD { return fds }

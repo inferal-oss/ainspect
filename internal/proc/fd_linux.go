@@ -34,6 +34,7 @@ func FDs(pid int) ([]FD, error) {
 			fd.Handle, _ = strconv.ParseUint(strings.Trim(target[5:], "[]"), 10, 64)
 		case strings.HasPrefix(target, "socket:["):
 			fd.Type = FDSocket
+			fd.inode, _ = strconv.ParseUint(strings.Trim(target[7:], "[]"), 10, 64)
 		case strings.HasPrefix(target, "/dev/pts/"), strings.HasPrefix(target, "/dev/tty"):
 			fd.Type, fd.Path = FDTTY, target
 		case strings.HasPrefix(target, "/"):
@@ -69,4 +70,48 @@ func PipePeer(a, b FD) bool {
 // CWD returns pid's current working directory (own processes only).
 func CWD(pid int) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
+}
+
+// resolveListen fills in Listen for sockets found listening in
+// /proc/net/tcp and tcp6.
+func resolveListen(fds []FD) []FD {
+	var any bool
+	for _, f := range fds {
+		any = any || f.inode != 0
+	}
+	if !any {
+		return fds
+	}
+	ports := map[uint64]int{}
+	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		parseListen(string(b), ports)
+	}
+	for i := range fds {
+		fds[i].Listen = ports[fds[i].inode]
+	}
+	return fds
+}
+
+// parseListen reads listening sockets (state 0A) from a /proc/net/tcp
+// table into ports, by inode.
+func parseListen(table string, ports map[uint64]int) {
+	for _, line := range strings.Split(table, "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 10 || f[3] != "0A" {
+			continue
+		}
+		_, hexPort, ok := strings.Cut(f[1], ":")
+		if !ok {
+			continue
+		}
+		port, err1 := strconv.ParseUint(hexPort, 16, 16)
+		inode, err2 := strconv.ParseUint(f[9], 10, 64)
+		if err1 == nil && err2 == nil && inode != 0 {
+			ports[inode] = int(port)
+		}
+	}
 }

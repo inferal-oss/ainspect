@@ -79,16 +79,22 @@ type model struct {
 	byProject bool     // group chats under their projects
 	helpView  bool     // the key reference replaces chats and processes
 	quitAsk   bool     // asking whether to undo interventions before quitting
-	pins      map[pinKey]bool
-	prompt    *prompt // a one-line question in the footer (Linux CPU list)
-	guard     *guardian.Guardian
-	guardView bool           // the guardian view replaces chats and processes
-	arm       *arm.Peer      // ARM's host guardian
-	ivSel     int            // selected intervention in the guardian view
-	logOffset int            // scroll position of the guardian event log
-	order     map[string]int // row position by group key, from the last refresh
-	resort    bool           // re-sort once even though frozen
-	lay       layout
+	confirm   *confirm // a yes/no question in the footer
+	// showEnded lists ended chats with nothing left running; hiddenEnded
+	// counts those hidden otherwise.
+	showEnded   bool
+	hiddenEnded int
+	endedSeen   map[string]bool
+	pins        map[pinKey]bool
+	prompt      *prompt // a one-line question in the footer (Linux CPU list)
+	guard       *guardian.Guardian
+	guardView   bool           // the guardian view replaces chats and processes
+	arm         *arm.Peer      // ARM's host guardian
+	ivSel       int            // selected intervention in the guardian view
+	logOffset   int            // scroll position of the guardian event log
+	order       map[string]int // row position by group key, from the last refresh
+	resort      bool           // re-sort once even though frozen
+	lay         layout
 
 	lastClickKey string
 	lastClickAt  time.Time
@@ -344,6 +350,9 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.confirm != nil {
+		return m, m.confirmKey(k)
+	}
 	if m.quitAsk {
 		switch k {
 		case "r", "R":
@@ -447,6 +456,14 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "h":
 		m.opts.ShowHosts = !m.opts.ShowHosts
 		m.refreshView()
+	case "e":
+		m.showEnded = !m.showEnded
+		m.refreshView()
+		if m.showEnded {
+			m.notify(msgInfo, "Showing ended chats with nothing left running", "they stay listed for "+monitor.Linger.String()+" · e to hide")
+		} else {
+			m.notify(msgInfo, "Hiding ended chats with nothing left running", "e to show")
+		}
 	case "t":
 		m.tree = !m.tree
 		m.refreshView()
@@ -479,6 +496,8 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "z":
 		return m, m.togglePause()
+	case "K":
+		m.askKill()
 	case "f":
 		m.frozen = !m.frozen
 		if m.frozen {
@@ -506,7 +525,19 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) jump(g *monitor.Group) tea.Cmd {
-	m.notify(msgInfo, "Going to "+g.Title+"…", "")
+	if g.Ended && len(g.Resume) > 0 {
+		m.askResume(g)
+		return nil
+	}
+	return m.jumpNow(g)
+}
+
+func (m *model) jumpNow(g *monitor.Group) tea.Cmd {
+	if g.Ended && len(g.Resume) > 0 {
+		m.notify(msgInfo, "Resuming "+g.Title+" in a new tab…", "")
+	} else {
+		m.notify(msgInfo, "Going to "+g.Title+"…", "")
+	}
 	ctx := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -585,6 +616,7 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		m.refreshView()
 		return
 	}
+	m.noticeEnded(s)
 	for _, e := range m.guard.Observe(s) {
 		switch e.Kind {
 		case guardian.EventPause, guardian.EventDeprioritize:
@@ -696,9 +728,14 @@ func (m *model) refreshView() {
 		return
 	}
 	m.groups = m.groups[:0]
+	m.hiddenEnded = 0
 	f := strings.ToLower(m.filter)
 	for _, g := range m.snap.Groups {
 		if !m.opts.ShowHosts && g.Kind != monitor.KindChat {
+			continue
+		}
+		if g.Idle && g.Status == "ended" && !m.showEnded {
+			m.hiddenEnded++
 			continue
 		}
 		if f != "" && !matches(g, f) {

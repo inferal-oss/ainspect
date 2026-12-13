@@ -42,6 +42,10 @@ use, and lets you act on it.
   chats by repository, worktrees included.
 - **Pause, resume and pin** a chat or any process tree. Run-queue wait,
   instructions per cycle and performance-core share show contention.
+- **Clean up after ended chats.** When an agent exits but the dev servers,
+  watchers and builds it started keep running, the chat is marked *ended*
+  with what it left behind, including listening ports. End the leftovers,
+  or reopen the chat where it left off.
 - **Any harness.** Eight are built in; anything else plugs in with a small
   executable.
 
@@ -114,6 +118,7 @@ cover any of them.
 | `ainspect ps [-g] [-a] [--json]` | Snapshot with process trees; `-g` one line per chat, `-a` include hosts and apps |
 | `ainspect goto <chat>` | Focus the chat's terminal tab or desktop window |
 | `ainspect pause <chat>` / `resume` | Suspend or resume a chat, or (given a PID) a process and its children |
+| `ainspect kill <chat>` / `--ended` | End what an ended chat left running (or every ended chat's), or, given a PID, one tool run |
 | `ainspect pin <chat>` / `unpin` | Pin to CPUs (Linux `--cpus 0-3`; macOS: efficiency cores) |
 | `ainspect guardian [--watch]` | Run the guardian without the UI |
 | `ainspect guardian log` / `restore` | Review and undo what the guardian did |
@@ -122,18 +127,26 @@ cover any of them.
 `<chat>` is a session ID prefix, the PID of any of its processes, or a few
 words of its title.
 
+`ainspect kill` sends SIGTERM, then SIGKILL after `--grace` (5 s), checking
+each process's identity before every signal; `-n` shows what it would end.
+It never ends an agent itself: a running chat's tool runs only by PID.
+`ainspect goto` on an ended chat offers to reopen it (`claude --resume`) in a
+new tab of the terminal you run it in (Ghostty, Terminal.app, iTerm2,
+WezTerm, tmux); `-y` skips the question.
+
 <details>
 <summary>Keys in the live view</summary>
 
 | Key | Does |
 | --- | --- |
 | <kbd>↑</kbd> <kbd>↓</kbd>, click, wheel | Select |
-| <kbd>enter</kbd>, double-click | Go to the chat |
+| <kbd>enter</kbd>, double-click | Go to the chat; for an ended chat, asks to reopen it in a new tab |
 | <kbd>o</kbd> | Follow the chat's log; in the process pane, the process's output |
 | <kbd>t</kbd> | Show subagents under their chats |
 | <kbd>P</kbd> | Group by project (on by default) |
 | <kbd>tab</kbd> | Switch between chats and the process pane |
 | <kbd>z</kbd> | Pause or resume |
+| <kbd>K</kbd> | End an ended chat's leftovers, or (in the process pane) one tool run; asks first |
 | <kbd>a</kbd> | Pin or unpin |
 | <kbd>s</kbd> | Scheduling columns: wait %, IPC, P-core share |
 | <kbd>G</kbd> | Arm or disarm the guardian |
@@ -143,6 +156,7 @@ words of its title.
 | <kbd>f</kbd> | Freeze row order while values keep updating |
 | <kbd>/</kbd> | Filter |
 | <kbd>h</kbd> | Show or hide shared hosts and desktop apps |
+| <kbd>e</kbd> | Show or hide ended chats with nothing left running (hidden by default) |
 | <kbd>+</kbd> <kbd>-</kbd> | Refresh slower or faster |
 | <kbd>?</kbd> | All keys |
 
@@ -165,6 +179,11 @@ red as things get worse.
 | High | ≤ 12% free, or out of memory within 2 min | Deprioritizes the fastest-growing tool run |
 | Critical | ≤ 6% free, kernel critical, or out of memory within 30 s | Pauses the fastest-growing tool run, or the largest one if nothing grows |
 | CPU | ≥ 95% busy for 15 s, mostly agents | Deprioritizes the heaviest tool run |
+
+Leftovers of ended chats go first: at High or Critical, the largest one
+using 256 MB or more is paused before anything in a live chat, and under CPU
+saturation they're deprioritized first. Nobody is waiting on them, and like
+everything the guardian does, it's undone once memory recovers.
 
 - A **tool run** is what an agent started, such as `bash -lc cargo build`
   and everything below it. Agents themselves, desktop apps and the terminal
