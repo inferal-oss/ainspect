@@ -2,6 +2,7 @@ package tui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/inferal-oss/ainspect/internal/monitor"
 )
@@ -42,5 +43,22 @@ func TestWaitingText(t *testing.T) {
 	}
 	if got := waitingText(&monitor.Group{Agent: "omp"}); got != "omp is waiting for input" {
 		t.Errorf("waitingText without cwd = %q", got)
+	}
+}
+
+func TestCooldown(t *testing.T) {
+	m := &model{}
+	now := time.Now()
+	if !m.cooledDown("a", now) {
+		t.Error("first notification suppressed")
+	}
+	if m.cooledDown("a", now.Add(time.Minute)) {
+		t.Error("second notification not cooled down")
+	}
+	if !m.cooledDown("a", now.Add(notifyCooldown+time.Second)) {
+		t.Error("cooldown never lifted")
+	}
+	if !m.cooledDown("b", now) {
+		t.Error("another chat suppressed by this one's cooldown")
 	}
 }

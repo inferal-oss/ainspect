@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inferal-oss/ainspect/internal/harness"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 func TestChatState(t *testing.T) {
@@ -94,5 +97,31 @@ func TestToolRun(t *testing.T) {
 	}
 	if s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}}}, now) {
 		t.Error("no transcript without process: want no tool run")
+	}
+
+	// A running subagent is the chat's work in flight even with no open
+	// call and no process of its own: its writes go to its own file.
+	running := &Group{RootPID: 10, Subagents: []Subagent{{Subagent: harness.Subagent{Running: true, UpdatedAt: now.Add(-10 * time.Second)}}}}
+	if !s.toolRun(running, now) {
+		t.Error("running subagent: want tool run")
+	}
+	stale := &Group{RootPID: 10, Subagents: []Subagent{{Subagent: harness.Subagent{Running: true, UpdatedAt: now.Add(-time.Hour)}}}}
+	if s.toolRun(stale, now) {
+		t.Error("stale subagent: want no tool run")
+	}
+}
+
+func TestPruneScanners(t *testing.T) {
+	// A scanner for a live or lingering chat survives; one whose session
+	// is gone for good does not.
+	s := &Sampler{scanners: map[string]*transcript.Scanner{"/live": nil, "/gone": nil, "/lingering": nil}}
+	live := map[string]*Group{"k": {Transcript: "/live"}}
+	lingering := []*Group{{Transcript: "/lingering"}}
+	s.pruneScanners(live, lingering)
+	if len(s.scanners) != 2 {
+		t.Errorf("scanners after prune: %d, want 2", len(s.scanners))
+	}
+	if _, ok := s.scanners["/gone"]; ok {
+		t.Error("scanner for a gone session kept")
 	}
 }

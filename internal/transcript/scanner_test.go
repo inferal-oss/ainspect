@@ -81,3 +81,37 @@ func TestScanner(t *testing.T) {
 		t.Error("unknown format: want error")
 	}
 }
+
+func TestScannerTailWindow(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	filler := strings.Repeat("x", 1<<20) + "\n"
+	big := strings.Repeat(filler, 4) // past the four megabyte window
+
+	// An open call near the end of a long file is found: the tail window
+	// holds it.
+	if err := os.WriteFile(path, []byte(big+piCall("new", "bash", now.Add(-time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sc, err := Scan("pi", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, recent, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || !open || !recent {
+		t.Fatalf("tail scan: open=%v recent=%v err=%v", open, recent, err)
+	}
+
+	// An open call older than the window is abandoned history, not in
+	// flight: the tail scan does not read it.
+	if err := os.WriteFile(path, []byte(piCall("old", "bash", now.Add(-time.Hour))+big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sc2, err := Scan("pi", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if open, _, err = sc2.Poll(now, 2*time.Minute); err != nil || open {
+		t.Fatalf("old call in tail scan: open=%v err=%v", open, err)
+	}
+}

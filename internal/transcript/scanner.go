@@ -19,18 +19,67 @@ type Scanner struct {
 	open   map[string]time.Time // open tool call ID → when it was made
 }
 
-// Scan opens the transcript at path in the given format and scans it once
-// from the start; later Poll calls read only what has been appended.
+// Scan opens the transcript at path in the given format and scans the
+// tail of it once; later Poll calls read only what has been appended.
 func Scan(format, path string) (*Scanner, error) {
 	parse, err := parserFor(format)
 	if err != nil {
 		return nil, err
 	}
 	s := &Scanner{path: path, parse: parse, open: map[string]time.Time{}}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	s.fi = fi
+	if fi.Size() > scanTail {
+		s.offset = fi.Size() - scanTail
+	}
+	if err := s.align(); err != nil {
+		return nil, err
+	}
 	if err := s.read(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// scanTail is how much of a transcript's tail the scanner reads on first
+// use. A call still in flight is the last thing written to the file, so
+// its line is always near the end; reading from the start would pull in
+// hundreds of megabytes for long Claude sessions.
+const scanTail = 4 << 20
+
+// align drops a partial first line: the tail window may begin mid-line.
+func (s *Scanner) align() error {
+	if s.offset == 0 {
+		return nil
+	}
+	f, err := os.Open(s.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
+		return err
+	}
+	chunk := make([]byte, 64<<10)
+	for {
+		n, rerr := f.Read(chunk)
+		if n > 0 {
+			if i := bytes.IndexByte(chunk[:n], '\n'); i >= 0 {
+				s.offset += int64(i) + 1
+				return nil
+			}
+			s.offset += int64(n)
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	// No complete line inside the window: nothing to read.
+	s.offset = s.fi.Size()
+	return nil
 }
 
 // Poll reads whatever has been appended since the last call and reports

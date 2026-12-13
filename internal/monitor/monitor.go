@@ -266,6 +266,14 @@ func chatState(g *Group, now time.Time, toolRun bool) string {
 // not a run. A chat with no transcript to read falls back to the process
 // table.
 func (s *Sampler) toolRun(g *Group, now time.Time) bool {
+	// A subagent still running is the chat's work in flight: its call
+	// stays open and the subagent writes to a file of its own, so the
+	// parent's transcript cannot say.
+	for _, sa := range g.Subagents {
+		if sa.Running && now.Sub(sa.UpdatedAt) < workingWindow {
+			return true
+		}
+	}
 	if g.Transcript != "" {
 		if s.scanners == nil {
 			s.scanners = map[string]*transcript.Scanner{}
@@ -293,7 +301,11 @@ func (s *Sampler) toolRun(g *Group, now time.Time) bool {
 }
 
 // hasOwnProc reports whether the chat has a process of its own other than
-// the agent: a tool run, a dev server, anything the chat started.
+// the agent: a tool run, a dev server, anything the chat started. For
+// harnesses without a transcript parser this is the only evidence, in both
+// directions: a leftover background process keeps the chat working, and a
+// turn that ended with a background task reads as waiting even though the
+// harness may resume on its own when the task finishes.
 func (s *Sampler) hasOwnProc(g *Group) bool {
 	for _, p := range g.Procs {
 		if p.PID != g.RootPID {
@@ -301,6 +313,30 @@ func (s *Sampler) hasOwnProc(g *Group) bool {
 		}
 	}
 	return false
+}
+
+// pruneScanners drops the readers no live or lingering chat references:
+// a session gone for good must not hold its scanner forever.
+func (s *Sampler) pruneScanners(live map[string]*Group, lingering []*Group) {
+	if len(s.scanners) == 0 {
+		return
+	}
+	inUse := make(map[string]bool, len(live)+len(lingering))
+	for _, g := range live {
+		if g.Transcript != "" {
+			inUse[g.Transcript] = true
+		}
+	}
+	for _, g := range lingering {
+		if g.Transcript != "" {
+			inUse[g.Transcript] = true
+		}
+	}
+	for p := range s.scanners {
+		if !inUse[p] {
+			delete(s.scanners, p)
+		}
+	}
 }
 
 func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
@@ -431,7 +467,13 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	for _, g := range groups {
 		if g.Kind == KindChat {
 			g.Project = s.project(g.CWD)
-			g.Status = chatState(g, now, s.toolRun(g, now))
+			// Only classify chats the harness has nothing to say about:
+			// a registry status (Claude's busy/idle) is exact, and ended
+			// and idle groups speak for themselves — the TUI filter and
+			// the lingering rules read those.
+			if g.Status == "" && !g.Ended && !g.Idle {
+				g.Status = chatState(g, now, s.toolRun(g, now))
+			}
 		}
 		if root := byPID[g.RootPID]; root != nil {
 			g.TTY = proc.TTYName(root.TTY)
@@ -444,7 +486,9 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		orderTree(g)
 		snap.Groups = append(snap.Groups, g)
 	}
-	snap.Groups = append(snap.Groups, s.linger(groups, now)...)
+	lingering := s.linger(groups, now)
+	snap.Groups = append(snap.Groups, lingering...)
+	s.pruneScanners(groups, lingering)
 	sort.Slice(snap.Groups, func(i, j int) bool { return snap.Groups[i].CPUPct > snap.Groups[j].CPUPct })
 
 	if c, err := sys.ReadCPU(); err == nil {
