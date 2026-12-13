@@ -25,7 +25,7 @@ func NewPeer() *Peer { return &Peer{home: Home()} }
 const refresh = 3 * time.Second
 
 func (p *Peer) refresh() {
-	if time.Since(p.at) < refresh && !p.at.IsZero() {
+	if !p.at.IsZero() && time.Since(p.at) < refresh {
 		return
 	}
 	p.at = time.Now()
@@ -35,6 +35,7 @@ func (p *Peer) refresh() {
 		return
 	}
 	p.g.Running = backendRunning(p.home)
+	p.g.YieldedTo, p.g.YieldPID = readYield(p.home)
 	if p.g.Running {
 		p.claimed = ActivePIDs(p.home)
 	}

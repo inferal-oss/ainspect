@@ -132,6 +132,7 @@ words of its title.
 | <kbd>a</kbd> | Pin or unpin |
 | <kbd>s</kbd> | Scheduling columns: wait %, IPC, P-core share |
 | <kbd>G</kbd> | Arm or disarm the guardian |
+| <kbd>Y</kbd> | Take over from ARM's guardian until you quit, or hand back |
 | <kbd>l</kbd> | Guardian view: interventions, history, log |
 | <kbd>←</kbd> <kbd>→</kbd>, <kbd>c</kbd> <kbd>m</kbd> <kbd>d</kbd> <kbd>n</kbd> <kbd>p</kbd> <kbd>r</kbd>, click a header | Sort |
 | <kbd>f</kbd> | Freeze row order while values keep updating |
@@ -178,7 +179,11 @@ red as things get worse.
 - Running alongside [ARM](https://getarm.org)'s host guardian: when ARM's
   backend is running with its guardian acting, ainspect leaves the processes
   ARM is acting on, and pressure notifications, to it, and keeps to agent tool
-  runs ARM hasn't taken on. It only reads ARM's configuration and journal.
+  runs ARM hasn't taken on. Press <kbd>Y</kbd> (or start with
+  `--take-over-arm`) to have ARM's guardian hold its steps while ainspect
+  runs, through `arm guardian yield`. ARM keeps undoing what it did earlier
+  and takes over again the moment ainspect quits, crashes or is disarmed;
+  nothing restarts and ARM's configuration is untouched.
 - Everything goes to `~/Library/Logs/ainspect/guardian.jsonl`
   (`$XDG_STATE_HOME/ainspect/` on Linux) and can be undone from the guardian
   view or with `ainspect guardian restore`.

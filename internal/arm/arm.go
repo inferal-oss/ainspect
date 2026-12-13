@@ -1,8 +1,10 @@
-// Package arm reads, never writes, the state of a local ARM (Agent Resource
-// Manager, getarm.org) so ainspect's guardian can coordinate with ARM's
-// host guardian instead of fighting it. It does not register with ARM,
-// start its backend or talk to it: it reads ARM's configuration, its
-// guardian journal and the process table.
+// Package arm reads the state of a local ARM (Agent Resource Manager,
+// getarm.org) so ainspect's guardian can coordinate with ARM's host
+// guardian instead of fighting it. It does not register with ARM, start its
+// backend or talk to it: it reads ARM's configuration, its guardian journal
+// and yield, and the process table. The one change it makes, only when the
+// user asks, is taking over from ARM's guardian through ARM's own CLI
+// (`arm guardian yield`), which ARM ends by itself when ainspect exits.
 package arm
 
 import (
@@ -19,10 +21,18 @@ type Guardian struct {
 	Running bool   // ARM's backend (arm serve) is running for this home
 	Mode    string // off, observe, advise or act
 	Role    string // manned or unmanned
+	// YieldedTo names the live process ARM's guardian has handed new steps
+	// to, if any, and YieldPID is its PID.
+	YieldedTo string
+	YieldPID  int
 }
 
-// Acting reports whether ARM's guardian is live and may act on processes.
-func (g Guardian) Acting() bool { return g.Running && g.Mode == "act" }
+// Acting reports whether ARM's guardian is live and may act on processes:
+// its backend runs in act mode and it hasn't yielded to anyone.
+func (g Guardian) Acting() bool { return g.Running && g.Mode == "act" && g.YieldPID == 0 }
+
+// YieldedToUs reports whether ARM's guardian has yielded to this process.
+func (g Guardian) YieldedToUs() bool { return g.YieldPID == os.Getpid() }
 
 // Home returns ARM's state directory: $ARM_HOME, else the user
 // configuration directory's "arm".

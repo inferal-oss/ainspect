@@ -29,6 +29,8 @@ type Options struct {
 	Version string
 	// Guardian starts with countermeasures enabled.
 	Guardian bool
+	// TakeOverARM has ARM's host guardian hold its steps while top runs.
+	TakeOverARM bool
 }
 
 const historyLen = 240
@@ -78,6 +80,7 @@ type model struct {
 	prompt    *prompt // a one-line question in the footer (Linux CPU list)
 	guard     *guardian.Guardian
 	guardView bool           // the guardian view replaces chats and processes
+	arm       *arm.Peer      // ARM's host guardian
 	ivSel     int            // selected intervention in the guardian view
 	logOffset int            // scroll position of the guardian event log
 	order     map[string]int // row position by group key, from the last refresh
@@ -132,12 +135,74 @@ func Run(ctx context.Context, opts Options) error {
 		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
 	}
 	m.byProject = opts.Projects
-	m.guard.Peer = arm.NewPeer()
+	m.arm = arm.NewPeer()
+	m.guard.Peer = m.arm
 	if opts.Guardian {
 		m.guard.SetAct(true)
 	}
+	if g, _ := m.arm.Status(); g.Acting() && m.guard.Act {
+		if opts.TakeOverARM {
+			m.armResult(armMsg{err: m.arm.TakeOver(), takeOver: true})
+		} else {
+			m.notify(msgInfo, "ARM's guardian is acting too", "Y lets ainspect's guardian take over until you quit")
+		}
+	}
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	// ARM takes over again by itself once this process exits; handing back
+	// explicitly just makes it immediate.
+	if g, _ := m.arm.Status(); g.YieldedToUs() {
+		_ = m.arm.HandBack()
+	}
 	return err
+}
+
+// armMsg reports taking over from, or handing back to, ARM's guardian.
+type armMsg struct {
+	err      error
+	takeOver bool
+}
+
+func (m *model) armCmd(takeOver bool) tea.Cmd {
+	p := m.arm
+	return func() tea.Msg {
+		if takeOver {
+			return armMsg{err: p.TakeOver(), takeOver: true}
+		}
+		return armMsg{err: p.HandBack()}
+	}
+}
+
+func (m *model) armResult(msg armMsg) {
+	switch {
+	case msg.err != nil && msg.takeOver:
+		m.notify(msgErr, "Couldn't take over from ARM", msg.err.Error())
+	case msg.err != nil:
+		m.notify(msgErr, "Couldn't hand back to ARM", msg.err.Error()+" · ARM takes over anyway when ainspect exits")
+	case msg.takeOver:
+		m.notify(msgOK, "Took over from ARM's guardian", "until you quit or disarm · Y hands back")
+	default:
+		m.notify(msgInfo, "ARM's guardian is acting again", "")
+	}
+}
+
+// toggleARM takes over from ARM's guardian, or hands back to it.
+func (m *model) toggleARM() tea.Cmd {
+	g, found := m.arm.Status()
+	switch {
+	case !found:
+		m.notify(msgInfo, "ARM isn't installed", "")
+	case g.YieldedToUs():
+		return m.armCmd(false)
+	case g.YieldPID != 0:
+		m.notify(msgInfo, fmt.Sprintf("ARM's guardian has yielded to %s (pid %d)", g.YieldedTo, g.YieldPID), "")
+	case !g.Acting():
+		m.notify(msgInfo, "ARM's guardian isn't acting", "nothing to take over")
+	case !m.guard.Act:
+		m.notify(msgWarn, "Arm ainspect's guardian first", "G arms it; then Y takes over from ARM")
+	default:
+		return m.armCmd(true)
+	}
+	return nil
 }
 
 func (m *model) Init() tea.Cmd { return m.sample() }
@@ -163,6 +228,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+
+	case armMsg:
+		m.armResult(msg)
 		return m, nil
 
 	case sampleMsg:
@@ -321,7 +390,13 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.notify(msgOK, "Guardian armed", "runaway tool runs get deprioritized, then paused · G to disarm · l to review")
 		} else {
 			m.notify(msgInfo, "Guardian disarmed", "watching only · G to arm")
+			// Nobody would be guarding: let ARM act again.
+			if g, _ := m.arm.Status(); g.YieldedToUs() {
+				return m, m.armCmd(false)
+			}
 		}
+	case "Y":
+		return m, m.toggleARM()
 	case "l":
 		m.guardView = !m.guardView
 		m.ivSel, m.logOffset = 0, 0

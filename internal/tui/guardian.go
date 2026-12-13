@@ -9,7 +9,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"github.com/inferal-oss/ainspect/internal/arm"
 	"github.com/inferal-oss/ainspect/internal/format"
 	"github.com/inferal-oss/ainspect/internal/guardian"
 	"github.com/inferal-oss/ainspect/internal/sys"
@@ -410,11 +409,10 @@ func eventMark(e guardian.Event) string {
 // armLine describes ARM's host guardian, when ARM is installed, and how the
 // two guardians share the work.
 func (m *model) armLine() string {
-	p, ok := m.guard.Peer.(*arm.Peer)
-	if !ok {
+	if m.arm == nil {
 		return ""
 	}
-	g, found := p.Status()
+	g, found := m.arm.Status()
 	if !found {
 		return ""
 	}
@@ -425,9 +423,14 @@ func (m *model) armLine() string {
 	case !g.Running:
 		return label + lipgloss.NewStyle().Foreground(colWarn).Render("guardian "+g.Mode+", but ARM's backend isn't running") +
 			styleDim.Render(" · ainspect's guardian is the only one acting")
+	case g.YieldedToUs():
+		return label + lipgloss.NewStyle().Foreground(colOK).Render("guardian yielded to ainspect until you quit") +
+			styleDim.Render(" · ARM still undoes what it did earlier · Y hands back")
+	case g.Running && g.YieldPID != 0:
+		return label + styleDim.Render(fmt.Sprintf("guardian yielded to %s (pid %d)", g.YieldedTo, g.YieldPID))
 	case g.Acting():
 		return label + lipgloss.NewStyle().Foreground(colOK).Render("guardian acting ("+g.Role+")") +
-			styleDim.Render(" · ainspect leaves the processes ARM acts on, and pressure notifications, to it")
+			styleDim.Render(" · ainspect leaves the processes ARM acts on to it · Y to take over until you quit")
 	}
 	return label + styleDim.Render("guardian "+g.Mode+" (not acting)")
 }

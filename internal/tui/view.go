@@ -590,7 +590,7 @@ func (m *model) footer(w int) string {
 	case m.logv != nil && !m.guardView:
 		keys = []keyHint{{"↑↓", "scroll"}, {"End/F", "follow"}, {"pgup/pgdn", "page"}, {"esc", "close"}}
 	case m.guardView:
-		keys = []keyHint{{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"G", "on/off"}, {"l/esc", "back"}}
+		keys = []keyHint{{"↑↓", "select"}, {"r", "restore"}, {"R", "restore all"}, {"G", "on/off"}, {"Y", "ARM"}, {"l/esc", "back"}}
 	default:
 		keys = []keyHint{{"↑↓", "select"}, {"enter", "go to"}, {"o", "log"}, {"t", "subagents"}, {"z", "pause"},
 			{"G", "guardian"}, {"/", "filter"}, {"tab", "procs"}, {"s", "sched"}, {"P", "projects"}, {"a", "pin"}, {"f", "freeze"}}
@@ -930,6 +930,7 @@ var helpSections = []struct {
 	}},
 	{"Guardian", []helpKey{
 		{[]string{"G"}, "arm / disarm"},
+		{[]string{"Y"}, "take over from ARM's guardian until you quit / hand back"},
 		{[]string{"l"}, "interventions, history and log"},
 		{[]string{"r", "R"}, "in that view: restore one / all"},
 	}},

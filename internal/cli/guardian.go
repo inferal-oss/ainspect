@@ -18,6 +18,7 @@ func guardianCmd() *cobra.Command {
 		interval time.Duration
 		watch    bool
 		keep     bool
+		takeOver bool
 	)
 	cmd := &cobra.Command{
 		Use:   "guardian",
@@ -45,8 +46,18 @@ and is fully reversible. On Linux it renices to 19, which only root can undo.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			log := guardian.OpenLog(guardian.DefaultLogPath())
 			g := guardian.New(guardian.DefaultPolicy(), guardian.System{}, log)
-			g.Peer = arm.NewPeer()
+			peer := arm.NewPeer()
+			g.Peer = peer
 			printEvent(g.SetAct(!watch))
+			if takeOver && !watch {
+				if st, _ := peer.Status(); st.Acting() {
+					if err := peer.TakeOver(); err != nil {
+						return fmt.Errorf("taking over from ARM's guardian: %w", err)
+					}
+					fmt.Println("ARM's guardian holds its steps while this runs; it acts again when this stops.")
+					defer peer.HandBack()
+				}
+			}
 			fmt.Fprintln(os.Stderr, "logging to", log.Path())
 			s := monitor.NewSampler()
 			t := time.NewTicker(interval)
@@ -79,6 +90,7 @@ and is fully reversible. On Linux it renices to 19, which only root can undo.`,
 	cmd.Flags().DurationVarP(&interval, "interval", "i", time.Second, "sampling interval")
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "assess and log only; never act or notify")
 	cmd.Flags().BoolVar(&keep, "keep-on-exit", false, "leave paused and deprioritized runs as they are when stopping")
+	cmd.Flags().BoolVar(&takeOver, "take-over-arm", false, "have ARM's host guardian hold its steps while this runs")
 	cmd.AddCommand(guardianLogCmd(), guardianRestoreCmd())
 	return cmd
 }
