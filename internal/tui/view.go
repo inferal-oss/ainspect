@@ -210,6 +210,7 @@ func (m *model) topPanels(w, h int) string {
 
 type chatCols struct {
 	agentW, titleW, sparkW int
+	memSparkW              int
 	disk, net, sched       bool
 }
 
@@ -235,12 +236,12 @@ const (
 )
 
 func (m *model) chatColumns(inner int) chatCols {
-	c := chatCols{agentW: wAgent, sparkW: 16, disk: !m.sched, net: m.snap.NetEnabled && !m.sched, sched: m.sched}
+	c := chatCols{agentW: wAgent, sparkW: 16, memSparkW: 16, disk: !m.sched, net: m.snap.NetEnabled && !m.sched, sched: m.sched}
 	if m.byProject {
 		c.agentW += projectIndent // chats sit indented under their project
 	}
 	fixed := func() int {
-		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW
+		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW + c.memSparkW
 		if c.sched {
 			n += wSched
 		}
@@ -254,6 +255,8 @@ func (m *model) chatColumns(inner int) chatCols {
 	}
 	for inner-fixed() < 24 {
 		switch {
+		case c.memSparkW > 0:
+			c.memSparkW = 0
 		case c.sparkW > 0:
 			c.sparkW = 0
 		case c.net:
@@ -295,6 +298,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	addCol("CHAT", c.titleW, false, "")
 	if c.sparkW > 0 {
 		addCol("CPU HISTORY", c.sparkW, false, "cpu")
+	}
+	if c.memSparkW > 0 {
+		addCol("MEM HISTORY", c.memSparkW, false, "mem")
 	}
 	addCol("PROCS", wProcs, true, "procs")
 	addCol("CPU%", wCPU, true, "cpu")
@@ -406,6 +412,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 				scaled[j] = v / min(cores, 2)
 			}
 			line += sparkline(scaled, c.sparkW-1) + " "
+		}
+		if c.memSparkW > 0 {
+			line += memSparkline(m.memHistory[g.Key], c.memSparkW-1) + " "
 		}
 		line += padLeft(fmt.Sprint(len(g.Procs)), wProcs)
 		line += gradStyle(g.CPUPct / 200).Render(padLeft(fmt.Sprintf("%.1f", g.CPUPct), wCPU))
@@ -805,7 +814,7 @@ func (m *model) projectRow(key string, c chatCols) string {
 		mem += g.Mem
 	}
 	label := styleKey.Render("⌂ "+name) + styleDim.Render("  "+plural(chats, "chat"))
-	line := strings.Repeat(" ", wMark) + fit(label, c.agentW+c.titleW+c.sparkW) +
+	line := strings.Repeat(" ", wMark) + fit(label, c.agentW+c.titleW+c.sparkW+c.memSparkW) +
 		styleText.Bold(true).Render(padLeft(fmt.Sprint(procs), wProcs)) +
 		gradStyle(cpu/200).Bold(true).Render(padLeft(fmt.Sprintf("%.1f", cpu), wCPU)) +
 		memStyle(mem).Bold(true).Render(padLeft(format.Bytes(float64(mem)), wMem))
@@ -862,7 +871,7 @@ func (m *model) subagentRow(g *monitor.Group, j int, c chatCols) string {
 		desc = "  " + sa.Description
 	}
 	title := styleDim.Render("↳ ") + agentStyle(g.Agent).Render(subagentName(sa)) + styleDim.Render(desc)
-	line := strings.Repeat(" ", wMark+c.agentW) + fit(title, c.titleW+c.sparkW) +
+	line := strings.Repeat(" ", wMark+c.agentW) + fit(title, c.titleW+c.sparkW+c.memSparkW) +
 		styleDim.Render(padLeft("-", wProcs)+padLeft("-", wCPU)+padLeft("-", wMem))
 	if c.sched {
 		line += strings.Repeat(" ", wSched)
@@ -959,4 +968,27 @@ func (m *model) procSparks(p *monitor.Proc, w int) string {
 		mem[i] = v / peak
 	}
 	return sparkline(cpu, w) + " " + sparkline(mem, w)
+}
+
+// memSparkline shows memory history scaled to its own peak (at least 1 GB),
+// coloured by absolute size so a big chat stays red even when flat.
+func memSparkline(hist []float64, w int) string {
+	peak := float64(1 << 30)
+	for _, v := range hist {
+		peak = math.Max(peak, v)
+	}
+	if len(hist) > w {
+		hist = hist[len(hist)-w:]
+	}
+	var b strings.Builder
+	b.WriteString(strings.Repeat(" ", w-len(hist)))
+	for _, v := range hist {
+		if v <= 0 {
+			b.WriteString(styleDim.Render("·"))
+			continue
+		}
+		i := int(math.Round(v / peak * float64(len(sparkChars)-1)))
+		b.WriteString(memStyle(uint64(v)).Render(string(sparkChars[max(i, 0)])))
+	}
+	return b.String()
 }

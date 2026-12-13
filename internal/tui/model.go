@@ -42,12 +42,13 @@ type model struct {
 	sampler *monitor.Sampler
 	opts    Options
 
-	snap    *monitor.Snapshot
-	err     error
-	groups  []*monitor.Group // filtered + sorted view of snap.Groups
-	history map[string][]float64
-	cpuHist []float64 // agents' total CPU, in cores
-	memHist []float64 // agents' total memory, in bytes
+	snap       *monitor.Snapshot
+	err        error
+	groups     []*monitor.Group     // filtered + sorted view of snap.Groups
+	history    map[string][]float64 // per chat: CPU in cores
+	memHistory map[string][]float64 // per chat: memory in bytes
+	cpuHist    []float64            // agents' total CPU, in cores
+	memHist    []float64            // agents' total memory, in bytes
 	// procHist is per-process CPU (fraction of a core) and memory history.
 	procHist map[pinKey]*procHistory
 
@@ -487,10 +488,15 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		seen[g.Key] = true
 		total += g.CPUPct
 		m.history[g.Key] = appendRing(m.history[g.Key], g.CPUPct/100)
+		if m.memHistory == nil {
+			m.memHistory = map[string][]float64{}
+		}
+		m.memHistory[g.Key] = appendRing(m.memHistory[g.Key], float64(g.Mem))
 	}
 	for k := range m.history {
 		if !seen[k] {
 			delete(m.history, k)
+			delete(m.memHistory, k)
 		}
 	}
 	m.cpuHist = appendRing(m.cpuHist, total/100)
