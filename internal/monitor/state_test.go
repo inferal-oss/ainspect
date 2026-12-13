@@ -1,33 +1,98 @@
 package monitor
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestChatState(t *testing.T) {
 	now := time.Now()
-	if got := chatState(&Group{UpdatedAt: now.Add(-30 * time.Second)}, now); got != "working" {
+	if got := chatState(&Group{UpdatedAt: now.Add(-30 * time.Second)}, now, false); got != "working" {
 		t.Errorf("fresh session: %q, want working", got)
-	}
-	if got := chatState(&Group{UpdatedAt: now.Add(-10 * time.Minute)}, now); got != "waiting" {
-		t.Errorf("stale session: %q, want waiting", got)
 	}
 	// A tool run in flight keeps a long-running chat working even with a
 	// stale session file: builds write nothing until they finish.
-	running := &Group{RootPID: 10, UpdatedAt: now.Add(-time.Hour),
-		Procs: []*Proc{{PID: 10}, {PID: 11}}}
-	if got := chatState(running, now); got != "working" {
+	if got := chatState(&Group{UpdatedAt: now.Add(-time.Hour)}, now, true); got != "working" {
 		t.Errorf("tool run in flight: %q, want working", got)
 	}
+	if got := chatState(&Group{UpdatedAt: now.Add(-10 * time.Minute)}, now, false); got != "waiting" {
+		t.Errorf("stale session: %q, want waiting", got)
+	}
 	// No session-file metadata: no evidence of idleness, so not waiting.
-	if got := chatState(&Group{}, now); got != "working" {
+	if got := chatState(&Group{}, now, false); got != "working" {
 		t.Errorf("no metadata: %q, want working", got)
 	}
 	// A chat the guardian stopped is paused, whatever else is true.
-	stopped := &Group{Stopped: 1, UpdatedAt: now.Add(-30 * time.Second),
-		Procs: []*Proc{{PID: 10}, {PID: 11}}}
-	if got := chatState(stopped, now); got != "paused" {
+	if got := chatState(&Group{Stopped: 1, UpdatedAt: now.Add(-30 * time.Second)}, now, true); got != "paused" {
 		t.Errorf("stopped: %q, want paused", got)
+	}
+}
+
+func piCall(id string, ts time.Time) string {
+	return `{"type":"message","timestamp":"` + ts.Format(time.RFC3339Nano) +
+		`","message":{"role":"assistant","content":[{"type":"toolCall","id":"` + id +
+		`","name":"bash","arguments":{}}]}}` + "\n"
+}
+
+func piResult(id string) string {
+	return `{"type":"message","timestamp":"` + time.Now().Format(time.RFC3339Nano) +
+		`","message":{"role":"toolResult","toolCallId":"` + id + `","toolName":"bash","content":"ok"}}` + "\n"
+}
+
+func TestToolRun(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	write := func(lines ...string) {
+		t.Helper()
+		os.Remove(path) // a new inode: the scanner starts over
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Sampler{}
+	g := &Group{Transcript: path, TranscriptFormat: "pi", RootPID: 10}
+
+	// A call made moments ago and not yet answered is in flight.
+	write(piCall("c1", now.Add(-10*time.Second)))
+	if !s.toolRun(g, now) {
+		t.Error("recent open call: want tool run")
+	}
+
+	// Its answer closes it.
+	write(piCall("c1", now.Add(-10*time.Second)), piResult("c1"))
+	if s.toolRun(g, now) {
+		t.Error("answered call: want no tool run")
+	}
+
+	// An old open call with no process behind it was interrupted, not run:
+	// the agent moved on.
+	write(piCall("c2", now.Add(-time.Hour)))
+	if s.toolRun(g, now) {
+		t.Error("abandoned call: want no tool run")
+	}
+
+	// The same old call with a process of the chat's own behind it is a
+	// long build, still running.
+	g.Procs = []*Proc{{PID: 10}, {PID: 11}}
+	if !s.toolRun(g, now) {
+		t.Error("old call with process: want tool run")
+	}
+
+	// A process with no open call behind it is a server, not a run: the
+	// call that launched it already got its answer.
+	write(piCall("c3", now.Add(-2*time.Hour)), piResult("c3"))
+	if s.toolRun(g, now) {
+		t.Error("server process: want no tool run")
+	}
+
+	// No transcript at all: the process table is the best evidence.
+	if !s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}, {PID: 11}}}, now) {
+		t.Error("no transcript with process: want tool run")
+	}
+	if s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}}}, now) {
+		t.Error("no transcript without process: want no tool run")
 	}
 }

@@ -1,0 +1,118 @@
+package transcript
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"time"
+)
+
+// Scanner follows a transcript file and reports the tool calls left open:
+// ones the agent made but no result has answered yet. It keeps no entries,
+// only the open call IDs and their timestamps, so a monitor can run one
+// per chat per sample cheaply.
+type Scanner struct {
+	path   string
+	parse  parser
+	offset int64
+	fi     os.FileInfo          // the file as of the last read, to spot replacement
+	open   map[string]time.Time // open tool call ID → when it was made
+}
+
+// Scan opens the transcript at path in the given format and scans it once
+// from the start; later Poll calls read only what has been appended.
+func Scan(format, path string) (*Scanner, error) {
+	parse, err := parserFor(format)
+	if err != nil {
+		return nil, err
+	}
+	s := &Scanner{path: path, parse: parse, open: map[string]time.Time{}}
+	if err := s.read(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Poll reads whatever has been appended since the last call and reports
+// the open tool calls. recent reports the subset made within window of
+// now: a call older than that with no process running behind it is more
+// likely abandoned than in flight.
+func (s *Scanner) Poll(now time.Time, window time.Duration) (open, recent bool, err error) {
+	if err := s.read(); err != nil {
+		return false, false, err
+	}
+	cutoff := now.Add(-window)
+	for _, t := range s.open {
+		if !t.IsZero() && t.After(cutoff) {
+			return true, true, nil
+		}
+	}
+	return len(s.open) > 0, false, nil
+}
+
+// read consumes complete lines from the offset on, updating the open set.
+// A partial trailing line is left for the next read: it may still be
+// being written. A replaced or truncated file is rescanned from the
+// start. Re-reading a partially consumed region is safe: consuming a line
+// only adds or removes from a set.
+func (s *Scanner) read() error {
+	fi, err := os.Stat(s.path)
+	if err != nil {
+		return err
+	}
+	// A replaced or truncated file is rescanned from the start.
+	if s.fi != nil && (fi.Size() < s.offset || !os.SameFile(s.fi, fi)) {
+		s.offset, s.open = 0, map[string]time.Time{}
+	}
+	s.fi = fi
+	f, err := os.Open(s.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
+		return err
+	}
+	var totalRead int64
+	buf := make([]byte, 0, 64<<10)
+	chunk := make([]byte, 64<<10)
+	var rerr error
+	for {
+		var n int
+		n, rerr = f.Read(chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			totalRead += int64(n)
+			for {
+				i := bytes.IndexByte(buf, '\n')
+				if i < 0 {
+					break
+				}
+				s.consume(buf[:i])
+				buf = buf[i+1:]
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	s.offset += totalRead - int64(len(buf))
+	if rerr != nil && rerr != io.EOF {
+		return rerr
+	}
+	return nil
+}
+
+// consume updates the open set from one transcript line.
+func (s *Scanner) consume(line []byte) {
+	for _, e := range s.parse(string(line)) {
+		switch e.Kind {
+		case Tool:
+			if e.CallID != "" {
+				s.open[e.CallID] = e.Time
+			}
+		case Result:
+			delete(s.open, e.CallID)
+		}
+	}
+}

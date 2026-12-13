@@ -17,6 +17,7 @@ import (
 	"github.com/inferal-oss/ainspect/internal/netstat"
 	"github.com/inferal-oss/ainspect/internal/proc"
 	"github.com/inferal-oss/ainspect/internal/sys"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 // Group kinds.
@@ -177,6 +178,7 @@ type Sampler struct {
 	prev     map[proc.Key]prevSample
 	prevTime time.Time
 	prevCPU  sys.CPUTimes
+	scanners map[string]*transcript.Scanner // by transcript path, for tool-run detection
 }
 
 type syncedSession struct {
@@ -223,31 +225,73 @@ type owner struct {
 
 // Sample takes one snapshot.
 // workingWindow is how long a chat may go without writing to its session
-// file before it counts as waiting for input. A chat with tool processes
-// running is working regardless: a long tool run (a build, a test suite)
-// writes nothing to the session file until it finishes.
+// file before it counts as waiting for input, and how recent a tool call
+// must be to count as in flight without a process behind it.
 const workingWindow = 2 * time.Minute
 
-// chatState classifies a live chat. It is waiting when its terminal has
-// been idle and it has written nothing to its session file for
-// workingWindow; it is paused when the guardian stopped it. Everything
-// else is working: a chat with processes running, one seen writing
-// recently, or one with no session-file metadata — there is no evidence
-// it is idle, and crying "waiting" without evidence trains people to
-// ignore it.
-func chatState(g *Group, now time.Time) string {
+// chatState classifies a live chat. It is paused when the guardian
+// stopped it, working while it writes to its session file or has a tool
+// run in flight (toolRun), and waiting when its terminal has been idle
+// and quiet for workingWindow with nothing running. A chat with no
+// session-file metadata counts as working: there is no evidence it is
+// idle, and crying "waiting" without evidence trains people to ignore it.
+func chatState(g *Group, now time.Time, toolRun bool) string {
 	if g.Stopped > 0 {
 		return "paused"
-	}
-	for _, p := range g.Procs {
-		if p.PID != g.RootPID {
-			return "working" // a tool run is in flight
-		}
 	}
 	if g.UpdatedAt.IsZero() || now.Sub(g.UpdatedAt) < workingWindow {
 		return "working"
 	}
+	if toolRun {
+		return "working"
+	}
 	return "waiting"
+}
+
+// toolRun reports whether a tool run is in flight for the chat. Its
+// transcript is the precise answer: a tool call made within workingWindow
+// and not yet answered by a result is running; an older open call counts
+// only with a process of the chat's own behind it — a long build is
+// still running, while an interrupted call was killed and the agent moved
+// on. A call that got its answer but left a process running is a server,
+// not a run. A chat with no transcript to read falls back to the process
+// table.
+func (s *Sampler) toolRun(g *Group, now time.Time) bool {
+	if g.Transcript != "" {
+		if s.scanners == nil {
+			s.scanners = map[string]*transcript.Scanner{}
+		}
+		sc := s.scanners[g.Transcript]
+		if sc == nil {
+			var err error
+			if sc, err = transcript.Scan(g.TranscriptFormat, g.Transcript); err != nil {
+				sc = nil
+			} else {
+				s.scanners[g.Transcript] = sc
+			}
+		}
+		if sc != nil {
+			open, recent, err := sc.Poll(now, workingWindow)
+			if err == nil {
+				if recent {
+					return true
+				}
+				return open && s.hasOwnProc(g)
+			}
+		}
+	}
+	return s.hasOwnProc(g)
+}
+
+// hasOwnProc reports whether the chat has a process of its own other than
+// the agent: a tool run, a dev server, anything the chat started.
+func (s *Sampler) hasOwnProc(g *Group) bool {
+	for _, p := range g.Procs {
+		if p.PID != g.RootPID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
@@ -377,7 +421,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	for _, g := range groups {
 		if g.Kind == KindChat {
 			g.Project = s.project(g.CWD)
-			g.Status = chatState(g, now)
+			g.Status = chatState(g, now, s.toolRun(g, now))
 		}
 		if root := byPID[g.RootPID]; root != nil {
 			g.TTY = proc.TTYName(root.TTY)
