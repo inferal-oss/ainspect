@@ -85,6 +85,7 @@ type model struct {
 	logOffset int            // scroll position of the guardian event log
 	order     map[string]int // row position by group key, from the last refresh
 	resort    bool           // re-sort once even though frozen
+	lastView  viewMode       // the mode the current row order belongs to
 	lay       layout
 
 	lastClickKey string
@@ -560,6 +561,7 @@ func (m *model) move(d int) {
 	m.sel = min(max(m.sel+d, 0), len(m.groups)-1)
 	m.selKey = m.groups[m.sel].Key
 	m.pinned = true
+	m.freezeForSelection()
 	m.procSel, m.procOffset = 0, 0
 }
 
@@ -640,6 +642,24 @@ func appendRing(xs []float64, v float64) []float64 {
 	return xs
 }
 
+// viewMode is what the row order depends on: changing any part of it
+// re-sorts, even when the order is frozen.
+type viewMode struct {
+	tree      bool
+	byProject bool
+	sort      string
+}
+
+// freezeForSelection locks the row order when the user picks a chat, so
+// the selection stops moving under them as usage fluctuates. f unfreezes;
+// new chats still slot in by rank.
+func (m *model) freezeForSelection() {
+	if !m.frozen {
+		m.frozen = true
+		m.notify(msgInfo, "Row order frozen while a chat is selected", "f to unfreeze")
+	}
+}
+
 // refreshView recomputes the filtered, sorted group list and restores the
 // selection by key so it follows a chat as rows reorder.
 func (m *model) refreshView() {
@@ -658,7 +678,13 @@ func (m *model) refreshView() {
 		m.groups = append(m.groups, g)
 	}
 	_ = monitor.Sort(m.groups, m.opts.Sort)
-	if m.frozen && !m.resort && m.order != nil {
+	mode := viewMode{tree: m.tree, byProject: m.byProject, sort: m.opts.Sort}
+	// A mode change re-sorts even when the order is frozen: the frozen
+	// order belongs to the mode it was captured in, and a new mode gets a
+	// fresh order to freeze.
+	resort := m.resort || mode != m.lastView
+	m.lastView = mode
+	if m.frozen && !resort && m.order != nil {
 		// Known rows keep their place; new ones follow in sorted order
 		// (Sort already put them in the right relative order).
 		lastChat := -1
@@ -792,6 +818,7 @@ func (m *model) click(x, y int) tea.Cmd {
 		}
 		m.selKey = g.Key
 		m.pinned = true
+		m.freezeForSelection()
 		if ref.proc >= 0 {
 			m.procSel = ref.proc
 		}

@@ -7,6 +7,9 @@ import (
 
 // Sort orders groups by key, largest first, keeping chats ahead of shared
 // hosts and desktop apps so infrastructure never interleaves with chats.
+// Ties fall back to the group key, making the order total: the snapshot
+// feeds groups in map order, and tied chats would otherwise reshuffle on
+// every sample, dragging a selected row around with them.
 func Sort(gs []*Group, by string) error {
 	less, err := SortFunc(by)
 	if err != nil {
@@ -17,7 +20,13 @@ func Sort(gs []*Group, by string) error {
 		if ci != cj {
 			return ci
 		}
-		return less(gs[i], gs[j])
+		if less(gs[i], gs[j]) {
+			return true
+		}
+		if less(gs[j], gs[i]) {
+			return false
+		}
+		return gs[i].Key < gs[j].Key
 	})
 	return nil
 }

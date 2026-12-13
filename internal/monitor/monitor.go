@@ -362,7 +362,14 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		snap.Groups = append(snap.Groups, g)
 	}
 	snap.Groups = append(snap.Groups, s.linger(groups, now)...)
-	sort.Slice(snap.Groups, func(i, j int) bool { return snap.Groups[i].CPUPct > snap.Groups[j].CPUPct })
+	// Deterministic even in ties: the groups map iterates in random order,
+	// and an unstable sort would reshuffle tied chats on every sample.
+	sort.SliceStable(snap.Groups, func(i, j int) bool {
+		if snap.Groups[i].CPUPct != snap.Groups[j].CPUPct {
+			return snap.Groups[i].CPUPct > snap.Groups[j].CPUPct
+		}
+		return snap.Groups[i].Key < snap.Groups[j].Key
+	})
 
 	if c, err := sys.ReadCPU(); err == nil {
 		if s.prevCPU.Total > 0 && c.Total > s.prevCPU.Total {
