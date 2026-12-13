@@ -163,3 +163,7 @@ make linux   # cross-compile ./bin/ainspect-linux-amd64
 
 Some tests read the live system (they skip themselves when there are no
 agents running); a few developer diagnostics run only with `AINSPECT_DIAG=1`.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
