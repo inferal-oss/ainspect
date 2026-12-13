@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/inferal-oss/ainspect/internal/agents"
+	"github.com/inferal-oss/ainspect/internal/harness"
+	"github.com/inferal-oss/ainspect/internal/harness/all"
 	"github.com/inferal-oss/ainspect/internal/netstat"
 	"github.com/inferal-oss/ainspect/internal/proc"
 	"github.com/inferal-oss/ainspect/internal/sys"
-	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 // Group kinds.
@@ -50,7 +50,7 @@ type Proc struct {
 // Group aggregates the processes belonging to one chat, host or app.
 type Group struct {
 	Key   string
-	Agent string // "claude" or "codex"
+	Agent string // the harness's name ("claude", "codex", a plugin's)
 	Kind  string
 	ID    string // session/thread ID, or PID for hosts
 
@@ -62,11 +62,17 @@ type Group struct {
 	UpdatedAt time.Time
 
 	// Navigation hints.
-	RootPID       int    // the agent (or hosting codex) process, when known
-	TTY           string // RootPID's controlling terminal
-	Desktop       bool   // hosted by a desktop app
-	HostSessionID string // Claude Desktop's session handle
-	Transcript    string // chat transcript (JSONL) path, when known
+	RootPID int // the agent process, or the shared host running the chat
+	// RootIsAgent is set when RootPID is the agent itself (Claude, most
+	// plugins) rather than a shared host (Codex's app-server).
+	RootIsAgent bool
+	TTY         string // RootPID's controlling terminal
+	Desktop     bool   // shown in a desktop app, named DesktopName
+	DesktopName string
+	Goto        *harness.Goto // how to bring it to the front, if known
+	Transcript  string        // chat transcript path, when known
+	// TranscriptFormat is "claude", "codex" or "ainspect".
+	TranscriptFormat string
 
 	Procs []*Proc
 	// Idle marks a chat with no running processes, kept listed for Linger
@@ -80,7 +86,7 @@ type Group struct {
 	Project Project
 	// Subagents the chat spawned, running or recently active.
 	Subagents []Subagent
-	// ParentKey is the spawning chat's key for a Codex child thread.
+	// ParentKey is the spawning chat's key, for subagents that are chats.
 	ParentKey string
 
 	CPUPct                float64
@@ -152,11 +158,6 @@ type cachedDetails struct {
 	failed bool
 }
 
-type knownClaude struct {
-	key proc.Key
-	cs  *agents.ClaudeSession
-}
-
 type recentGroup struct {
 	g    Group
 	seen time.Time
@@ -164,35 +165,45 @@ type recentGroup struct {
 
 // Sampler keeps the state needed to compute rates between samples.
 type Sampler struct {
-	uid    int
-	claude string
-	codex  *agents.CodexStore
+	uid       int
+	harnesses []harness.Harness
+	byName    map[string]harness.Harness
 
-	details map[proc.Key]cachedDetails
-
-	claudeLast map[int]knownClaude      // last good registry entry per live process
-	titles     map[string]*claudeTitle  // per Claude session: transcript path and title
-	projects   map[string]Project       // by working directory
-	subagents  map[string]subagentCache // per chat key
-	recent     map[string]recentGroup   // chats seen lately, for lingering
-	prev       map[proc.Key]prevSample
-	prevTime   time.Time
-	prevCPU    sys.CPUTimes
+	details  map[proc.Key]cachedDetails
+	projects map[string]Project       // by working directory
+	synced   map[string]syncedSession // this sample's live sessions, by key
+	recent   map[string]recentGroup   // chats seen lately, for lingering
+	prev     map[proc.Key]prevSample
+	prevTime time.Time
+	prevCPU  sys.CPUTimes
 }
 
-func NewSampler() *Sampler {
-	return &Sampler{
-		uid:        os.Getuid(),
-		claude:     agents.ClaudeDir(),
-		codex:      agents.NewCodexStore(agents.CodexDir()),
-		details:    map[proc.Key]cachedDetails{},
-		claudeLast: map[int]knownClaude{},
-		titles:     map[string]*claudeTitle{},
-		projects:   map[string]Project{},
-		subagents:  map[string]subagentCache{},
-		recent:     map[string]recentGroup{},
-		prev:       map[proc.Key]prevSample{},
+type syncedSession struct {
+	agent string
+	s     harness.Session
+}
+
+// NewSampler samples with the built-in harnesses and discovered plugins.
+func NewSampler() *Sampler { return NewSamplerWith(all.Default()) }
+
+// NewSamplerWith samples with the given harnesses.
+func NewSamplerWith(hs []harness.Harness) *Sampler {
+	s := &Sampler{
+		uid:       os.Getuid(),
+		harnesses: hs,
+		byName:    map[string]harness.Harness{},
+		details:   map[proc.Key]cachedDetails{},
+		projects:  map[string]Project{},
+		recent:    map[string]recentGroup{},
+		prev:      map[proc.Key]prevSample{},
 	}
+	for _, h := range hs {
+		s.byName[h.Name()] = h
+		for _, k := range h.SessionEnv() {
+			proc.EnvKeys[k] = true // keep it when reading process details
+		}
+	}
+	return s
 }
 
 type owner struct {
@@ -200,8 +211,10 @@ type owner struct {
 	agent string
 	kind  string
 	id    string
-	host  *agents.Host
+	host  *harness.Host
 	pid   int
+	// rootIsAgent: pid is the agent's own process (a session root).
+	rootIsAgent bool
 	// inferred marks an owner guessed from the working directory rather
 	// than known from the environment or process tree.
 	inferred bool
@@ -248,31 +261,9 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	}
 	detailsOf := func(in *proc.Info) *proc.Details { return s.details[in.Key()].d }
 
-	claudeByPID := agents.LoadClaudeSessions(s.claude)
-	for pid, cs := range claudeByPID {
-		// A registry file left behind by a crashed session must not claim an
-		// unrelated process that later reused its PID.
-		in := byPID[pid]
-		if in == nil || (cs.StartedAtMS > 0 && in.Start.UnixMilli() > cs.StartedAtMS+5000) {
-			delete(claudeByPID, pid)
-		}
-	}
-	// Claude rewrites its registry file on every status change; a read that
-	// lands mid-write must not make the session vanish for a sample.
-	for pid, known := range s.claudeLast {
-		in := byPID[pid]
-		switch {
-		case in == nil || in.Key() != known.key:
-			delete(s.claudeLast, pid)
-		case claudeByPID[pid] == nil:
-			claudeByPID[pid] = known.cs
-		}
-	}
-	for pid, cs := range claudeByPID {
-		s.claudeLast[pid] = knownClaude{key: byPID[pid].Key(), cs: cs}
-	}
-	owners := s.attribute(byPID, claudeByPID, detailsOf)
-	s.inferByCWD(byPID, owners)
+	roots := s.sync(ctx, byPID, detailsOf)
+	owners := s.attribute(byPID, roots, detailsOf)
+	s.inferByCWD(ctx, byPID, owners)
 
 	var netCounters map[int]netstat.Counters
 	if snap.NetEnabled {
@@ -323,7 +314,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 
 		g := groups[o.key]
 		if g == nil {
-			g = s.newGroup(o, claudeByPID)
+			g = newGroup(o)
 			g.Inferred = o.inferred
 			groups[o.key] = g
 		}
@@ -351,8 +342,9 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	s.prev = newPrev
 	s.prevTime = now
 
-	s.enrichCodex(groups)
-	s.attachSubagents(groups, now)
+	s.addIdleSessions(groups)
+	s.describe(ctx, groups)
+	linkSubagents(groups, now)
 	for _, g := range groups {
 		if g.Kind == KindChat {
 			g.Project = s.project(g.CWD)
@@ -360,10 +352,10 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		if root := byPID[g.RootPID]; root != nil {
 			g.TTY = proc.TTYName(root.TTY)
 		}
-		if g.Agent == "codex" && g.Kind == KindChat {
-			// Threads hosted by a codex process without a terminal live in
-			// the desktop app.
-			g.Desktop = g.TTY == ""
+		if g.Kind == KindChat && !g.Desktop && g.TTY == "" && g.Goto != nil {
+			// No terminal, but the harness knows how to show it: a desktop
+			// app (Codex threads hosted by its app-server, plugin UIs).
+			g.Desktop = true
 		}
 		orderTree(g)
 		snap.Groups = append(snap.Groups, g)
@@ -385,13 +377,13 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 // attribute assigns each relevant process to a chat, host or app.
 //
 // Precedence, nearest first:
-//  1. the process is a registered Claude Code session;
+//  1. the process is a live session's own agent process (a root);
 //  2. its parent belongs to a chat (nested agents count toward the outer chat);
-//  3. it carries CODEX_THREAD_ID / CLAUDE_CODE_SESSION_ID in its environment
-//     (this also catches daemonised processes that were reparented to init);
-//  4. it is itself agent infrastructure (codex app-server, desktop app);
+//  3. it carries a harness's session variable in its environment (this
+//     also catches daemonised processes that were reparented to init);
+//  4. it is itself a harness's shared host or desktop app;
 //  5. otherwise it inherits its parent's host/app attribution, if any.
-func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.ClaudeSession, detailsOf func(*proc.Info) *proc.Details) map[int]*owner {
+func (s *Sampler) attribute(byPID map[int]*proc.Info, roots map[int]*owner, detailsOf func(*proc.Info) *proc.Details) map[int]*owner {
 	memo := make(map[int]*owner, len(byPID))
 	own := map[int]bool{} // owner derived from the process itself, not inherited
 	visiting := map[int]bool{}
@@ -408,8 +400,8 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 		defer delete(visiting, pid)
 
 		var o *owner
-		if cs := claude[pid]; cs != nil {
-			o = &owner{key: "claude:" + cs.SessionID, agent: "claude", kind: KindChat, id: cs.SessionID, pid: pid}
+		if r := roots[pid]; r != nil {
+			o = r
 			own[pid] = true
 		}
 		var parent *owner
@@ -421,19 +413,17 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 		}
 		if o == nil && in.UID == s.uid {
 			if d := detailsOf(in); d != nil {
-				if id := d.Env["CODEX_THREAD_ID"]; id != "" {
-					o = &owner{key: "codex:" + id, agent: "codex", kind: KindChat, id: id}
-					if parent != nil && parent.kind == KindHost && parent.agent == "codex" {
-						// The codex process hosting this thread anchors navigation.
+				if agent, id := s.sessionEnv(d); id != "" {
+					o = &owner{key: agent + ":" + id, agent: agent, kind: KindChat, id: id}
+					if parent != nil && parent.kind == KindHost && parent.agent == agent {
+						// The host running this session anchors navigation.
 						o.pid = parent.pid
 					}
-				} else if id := d.Env["CLAUDE_CODE_SESSION_ID"]; id != "" {
-					o = &owner{key: "claude:" + id, agent: "claude", kind: KindChat, id: id}
-				} else if h := agents.ClassifyHost(d.Exe, d.Args); h != nil {
-					if h.Kind == KindApp {
-						o = &owner{key: "app:" + h.Agent, agent: h.Agent, kind: KindApp, id: h.Agent, host: h}
+				} else if agent, h := s.host(in, d); h != nil {
+					if h.Kind == harness.KindApp {
+						o = &owner{key: "app:" + agent, agent: agent, kind: KindApp, id: agent, host: h}
 					} else {
-						o = &owner{key: "host:" + itoa(pid), agent: h.Agent, kind: KindHost, id: itoa(pid), host: h, pid: pid}
+						o = &owner{key: "host:" + itoa(pid), agent: agent, kind: KindHost, id: itoa(pid), host: h, pid: pid}
 					}
 				}
 				own[pid] = o != nil
@@ -459,7 +449,7 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 	claim := map[int]*owner{}
 	conflict := map[int]bool{}
 	for pid, o := range memo {
-		if o == nil || o.kind != KindChat || !own[pid] || claude[pid] != nil {
+		if o == nil || o.kind != KindChat || !own[pid] || roots[pid] != nil {
 			continue
 		}
 		for a, depth := byPID[pid].PPID, 0; a > 1 && depth < 64; depth++ {
@@ -507,80 +497,17 @@ func (s *Sampler) attribute(byPID map[int]*proc.Info, claude map[int]*agents.Cla
 	return out
 }
 
-func (s *Sampler) newGroup(o *owner, claude map[int]*agents.ClaudeSession) *Group {
-	g := &Group{Key: o.key, Agent: o.agent, Kind: o.kind, ID: o.id, RootPID: o.pid}
+func newGroup(o *owner) *Group {
+	g := &Group{Key: o.key, Agent: o.agent, Kind: o.kind, ID: o.id, RootPID: o.pid, RootIsAgent: o.rootIsAgent}
 	if o.host != nil {
 		g.Title = o.host.Label
 		if o.kind == KindHost {
 			g.Title += " · pid " + itoa(o.pid)
 		}
 		g.Desktop = o.kind == KindApp
-		return g
-	}
-	if o.agent == "claude" {
-		var cs *agents.ClaudeSession
-		if o.pid != 0 {
-			cs = claude[o.pid]
-		} else {
-			for _, c := range claude {
-				if c.SessionID == o.id {
-					cs = c
-					break
-				}
-			}
-		}
-		if cs != nil {
-			g.RootPID = cs.PID
-			g.Title = cs.Name
-			if cs.NameSource != "user" {
-				// The registry name is only derived from the directory; the
-				// transcript has the user's rename or the generated title.
-				if t := s.claudeTitle(cs.SessionID); t != "" {
-					g.Title = t
-				}
-			}
-			if t := s.titles[cs.SessionID]; t != nil {
-				g.Transcript = t.path
-			}
-			g.CWD = cs.CWD
-			g.Status = cs.Status
-			g.UpdatedAt = cs.UpdatedAt()
-			g.Desktop = cs.IsDesktop()
-			g.HostSessionID = cs.HostSessionID
-		} else {
-			g.Status = "orphaned"
-		}
+		g.Goto = o.host.Goto
 	}
 	return g
-}
-
-func (s *Sampler) enrichCodex(groups map[string]*Group) {
-	var ids []string
-	for _, g := range groups {
-		if g.Agent == "codex" && g.Kind == KindChat {
-			ids = append(ids, g.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	threads := s.codex.Threads(ids)
-	for _, g := range groups {
-		if g.Agent != "codex" || g.Kind != KindChat {
-			continue
-		}
-		t := threads[g.ID]
-		if t == nil {
-			continue
-		}
-		g.Title, g.CWD, g.Model, g.Tokens, g.UpdatedAt = t.Title, t.CWD, t.Model, t.Tokens, t.UpdatedAt
-		g.Transcript = t.Rollout
-	}
-	for _, g := range groups {
-		if g.Title == "" {
-			g.Title = shortID(g.ID)
-		}
-	}
 }
 
 // orderTree sorts a group's processes depth-first by parentage.
@@ -674,11 +601,12 @@ func (s *Sampler) linger(live map[string]*Group, now time.Time) []*Group {
 		g := Group{
 			Key: r.g.Key, Agent: r.g.Agent, Kind: r.g.Kind, ID: r.g.ID,
 			Title: r.g.Title, CWD: r.g.CWD, Model: r.g.Model, Tokens: r.g.Tokens,
-			UpdatedAt: r.g.UpdatedAt, RootPID: r.g.RootPID, TTY: r.g.TTY,
-			Desktop: r.g.Desktop, HostSessionID: r.g.HostSessionID, Transcript: r.g.Transcript,
+			UpdatedAt: r.g.UpdatedAt, RootPID: r.g.RootPID, RootIsAgent: r.g.RootIsAgent, TTY: r.g.TTY,
+			Desktop: r.g.Desktop, DesktopName: r.g.DesktopName, Transcript: r.g.Transcript,
+			TranscriptFormat: r.g.TranscriptFormat, Goto: r.g.Goto, Subagents: r.g.Subagents,
 			Idle: true, Status: "idle", Project: r.g.Project, ParentKey: r.g.ParentKey,
 		}
-		if g.Agent == "claude" && g.RootPID != 0 {
+		if g.RootIsAgent {
 			g.Status = "ended" // the agent process itself is gone
 		}
 		if g.UpdatedAt.IsZero() || g.UpdatedAt.Before(r.seen) {
@@ -687,63 +615,6 @@ func (s *Sampler) linger(live map[string]*Group, now time.Time) []*Group {
 		out = append(out, &g)
 	}
 	return out
-}
-
-// inferByCWD attributes Codex tool runs that carry no readable thread ID
-// (every process in them is an Apple binary with a hidden environment) to
-// the one recently active thread whose working directory contains theirs.
-// Only the root of a tool run under a Codex host qualifies, it must have
-// started after the thread was created, and the match must be unique.
-func (s *Sampler) inferByCWD(byPID map[int]*proc.Info, owners map[int]*owner) {
-	var roots []int
-	for pid, o := range owners {
-		if o.kind == KindHost && o.agent == "codex" && o.pid != pid && byPID[pid].PPID == o.pid {
-			roots = append(roots, pid)
-		}
-	}
-	if len(roots) == 0 {
-		return
-	}
-	threads := s.codex.ActiveThreads(15 * time.Minute)
-	if len(threads) == 0 {
-		return
-	}
-	home, _ := os.UserHomeDir()
-	children := map[int][]int{}
-	for pid, in := range byPID {
-		children[in.PPID] = append(children[in.PPID], pid)
-	}
-	for _, r := range roots {
-		cwd, err := proc.CWD(r)
-		if err != nil || cwd == "/" || cwd == home {
-			continue
-		}
-		var match *agents.CodexThread
-		n := 0
-		for _, t := range threads {
-			if (cwd == t.CWD || strings.HasPrefix(cwd, strings.TrimSuffix(t.CWD, "/")+"/")) &&
-				!byPID[r].Start.Before(t.CreatedAt) {
-				match = t
-				n++
-			}
-		}
-		if n != 1 {
-			continue
-		}
-		host := owners[r]
-		o := &owner{key: "codex:" + match.ID, agent: "codex", kind: KindChat, id: match.ID, pid: host.pid, inferred: true}
-		var walk func(pid int)
-		walk = func(pid int) {
-			if owners[pid] != host {
-				return
-			}
-			owners[pid] = o
-			for _, c := range children[pid] {
-				walk(c)
-			}
-		}
-		walk(r)
-	}
 }
 
 func formatCPUs(cpus []int) string {
@@ -761,41 +632,6 @@ func formatCPUs(cpus []int) string {
 		i = j + 1
 	}
 	return strings.Join(parts, ",")
-}
-
-type claudeTitle struct {
-	path    string
-	size    int64
-	title   string
-	checked time.Time
-}
-
-// claudeTitle returns a Claude session's best title from its transcript:
-// the user's latest rename, else the generated title. It is re-read only
-// when the transcript has grown, and at most every 10 seconds.
-func (s *Sampler) claudeTitle(sessionID string) string {
-	t := s.titles[sessionID]
-	if t == nil {
-		t = &claudeTitle{path: transcript.ClaudePath(s.claude, sessionID)}
-		s.titles[sessionID] = t
-	}
-	if t.path == "" || time.Since(t.checked) < 10*time.Second {
-		return t.title
-	}
-	t.checked = time.Now()
-	fi, err := os.Stat(t.path)
-	if err != nil || fi.Size() == t.size {
-		return t.title
-	}
-	t.size = fi.Size()
-	custom, ai := transcript.ClaudeTitles(t.path)
-	switch {
-	case custom != "":
-		t.title = custom
-	case ai != "":
-		t.title = ai
-	}
-	return t.title
 }
 
 func (s *Sampler) project(cwd string) Project {

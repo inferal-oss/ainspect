@@ -2,8 +2,10 @@
 package theme
 
 import (
+	"hash/fnv"
 	"image/color"
 	"math"
+	"sync"
 
 	"charm.land/lipgloss/v2"
 	colorful "github.com/lucasb-eyer/go-colorful"
@@ -64,10 +66,36 @@ func Grad(f float64) lipgloss.Style {
 
 // AgentColor is the brand-ish colour for an agent.
 func AgentColor(agent string) color.Color {
-	if agent == "claude" {
-		return Claude
+	agentColors.RLock()
+	c, ok := agentColors.m[agent]
+	agentColors.RUnlock()
+	if ok {
+		return c
 	}
-	return Codex
+	// A stable pick, so a plugin agent keeps its colour between runs.
+	h := fnv.New32a()
+	h.Write([]byte(agent))
+	return pluginPalette[h.Sum32()%uint32(len(pluginPalette))]
+}
+
+var agentColors = struct {
+	sync.RWMutex
+	m map[string]color.Color
+}{m: map[string]color.Color{}}
+
+// SetAgentColor sets a plugin agent's colour, e.g. "#e5c07b".
+func SetAgentColor(agent, hex string) {
+	if _, err := colorful.Hex(hex); err != nil {
+		return
+	}
+	agentColors.Lock()
+	agentColors.m[agent] = lipgloss.Color(hex)
+	agentColors.Unlock()
+}
+
+var pluginPalette = []color.Color{
+	lipgloss.Color("#b48ead"), lipgloss.Color("#8fbcbb"), lipgloss.Color("#ebcb8b"),
+	lipgloss.Color("#a3be8c"), lipgloss.Color("#d08770"), lipgloss.Color("#81a1c1"),
 }
 
 func Clamp01(f float64) float64 {

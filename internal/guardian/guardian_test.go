@@ -58,7 +58,7 @@ func snapshot(sec int, freePct float64, rustcMem uint64, cpu float64) *monitor.S
 		SysCPUPct: cpu / 8,
 		Pressure:  sys.Pressure{FreePct: freePct},
 		Groups: []*monitor.Group{{
-			Key: "claude:s1", Agent: "claude", Kind: monitor.KindChat, ID: "s1", Title: "chat", RootPID: 100,
+			Key: "claude:s1", Agent: "claude", Kind: monitor.KindChat, ID: "s1", Title: "chat", RootPID: 100, RootIsAgent: true,
 			CPUPct: cpu,
 			Procs: []*monitor.Proc{
 				p(100, 1, 0, "claude", 200<<20, 1),

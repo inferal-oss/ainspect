@@ -492,7 +492,9 @@ func (g *Guardian) candidates(snap *monitor.Snapshot) []*candidate {
 			continue
 		}
 		toolDepth := 0
-		if len(grp.Procs) > 0 && grp.Procs[0].PID == grp.RootPID && grp.Agent == "claude" {
+		// When the agent itself is the group's root process (Claude, plugin
+		// harnesses), its children are the tool runs.
+		if len(grp.Procs) > 0 && grp.Procs[0].PID == grp.RootPID && grp.RootIsAgent {
 			toolDepth = 1
 		}
 		var cur *candidate

@@ -8,8 +8,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/inferal-oss/ainspect/internal/agents"
 	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/harness"
 	"github.com/inferal-oss/ainspect/internal/monitor"
 )
 
@@ -18,13 +18,13 @@ func TestTreeShowsSubagents(t *testing.T) {
 	proc := &monitor.Proc{PID: 1, Name: "x"}
 	parent := &monitor.Group{Key: "codex:P", Agent: "codex", Kind: monitor.KindChat, ID: "P", Title: "Parent thread", CPUPct: 50, Procs: []*monitor.Proc{proc},
 		Subagents: []monitor.Subagent{
-			{Subagent: agents.Subagent{ID: "C", Name: "Dirac", Type: "commit_message", UpdatedAt: now}, Running: true, Key: "codex:C"},
-			{Subagent: agents.Subagent{ID: "D", Name: "Hubble", Type: "review", UpdatedAt: now.Add(-5 * time.Minute)}},
+			{Subagent: harness.Subagent{ID: "C", Name: "Dirac", Type: "commit_message", UpdatedAt: now, Running: true}, Key: "codex:C"},
+			{Subagent: harness.Subagent{ID: "D", Name: "Hubble", Type: "review", UpdatedAt: now.Add(-5 * time.Minute)}},
 		}}
 	child := &monitor.Group{Key: "codex:C", Agent: "codex", Kind: monitor.KindChat, ID: "C", Title: "child work", CPUPct: 90, ParentKey: "codex:P", Procs: []*monitor.Proc{proc}}
 	claude := &monitor.Group{Key: "claude:S", Agent: "claude", Kind: monitor.KindChat, ID: "S", Title: "Claude chat", CPUPct: 10, Procs: []*monitor.Proc{proc},
 		Subagents: []monitor.Subagent{
-			{Subagent: agents.Subagent{ID: "a1", Name: "code-review", Type: "general-purpose", Description: "/code-review --fix", UpdatedAt: now}, Running: true},
+			{Subagent: harness.Subagent{ID: "a1", Name: "code-review", Type: "general-purpose", Description: "/code-review --fix", UpdatedAt: now, Running: true}},
 		}}
 	other := &monitor.Group{Key: "codex:O", Agent: "codex", Kind: monitor.KindChat, ID: "O", Title: "Other", CPUPct: 70, Procs: []*monitor.Proc{proc}}
 

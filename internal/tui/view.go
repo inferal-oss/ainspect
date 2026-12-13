@@ -676,13 +676,6 @@ func countChats(gs []*monitor.Group) int {
 	return n
 }
 
-func desktopName(agent string) string {
-	if agent == "claude" {
-		return "Claude Desktop"
-	}
-	return "Codex Desktop"
-}
-
 func (m *model) procName(p *monitor.Proc) string {
 	if p.Stopped {
 		return lipgloss.NewStyle().Foreground(colWarn).Bold(true).Render("⏸ " + p.Name)
@@ -702,7 +695,10 @@ func (m *model) chatInfo(g *monitor.Group, w int) []string {
 	where := ""
 	switch {
 	case g.Kind == monitor.KindChat && g.Desktop:
-		where = desktopName(g.Agent)
+		where = g.DesktopName
+		if where == "" {
+			where = "desktop app"
+		}
 	case g.TTY != "":
 		where = strings.TrimPrefix(g.TTY, "/dev/")
 	case g.Kind == monitor.KindApp:

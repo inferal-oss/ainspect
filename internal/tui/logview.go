@@ -10,7 +10,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/inferal-oss/ainspect/internal/agents"
 	"github.com/inferal-oss/ainspect/internal/monitor"
 	"github.com/inferal-oss/ainspect/internal/proc"
 	"github.com/inferal-oss/ainspect/internal/tail"
@@ -52,16 +51,17 @@ func logTick() tea.Cmd {
 func (m *model) openChatLog(g *monitor.Group) tea.Cmd {
 	v := &logView{title: g.Title, agent: g.Agent, groupKey: g.Key, follow: true, open: map[string]bool{}}
 	path := g.Transcript
-	if path == "" && g.Agent == "claude" && g.Kind == monitor.KindChat {
-		path = transcript.ClaudePath(agents.ClaudeDir(), g.ID)
-	}
 	switch {
 	case g.Kind != monitor.KindChat:
 		v.empty = "shared hosts and desktop apps have no chat log of their own"
 	case path == "":
 		v.empty = "no transcript found for this chat"
 	default:
-		tr, err := transcript.Open(g.Agent, path)
+		format := g.TranscriptFormat
+		if format == "" {
+			format = g.Agent
+		}
+		tr, err := transcript.Open(format, path)
 		if err != nil {
 			v.empty = "cannot read transcript: " + err.Error()
 		} else {

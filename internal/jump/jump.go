@@ -6,11 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os/exec"
 	"runtime"
 	"strings"
 
+	"github.com/inferal-oss/ainspect/internal/harness"
 	"github.com/inferal-oss/ainspect/internal/monitor"
 	"github.com/inferal-oss/ainspect/internal/proc"
 )
@@ -24,36 +24,31 @@ func DryRun(ctx context.Context) context.Context {
 
 func isDry(ctx context.Context) bool { return ctx.Value(dryRunKey{}) != nil }
 
-// Go focuses the chat represented by g and describes what it did.
+// Go focuses the chat represented by g and describes what it did: the
+// harness's own way for desktop sessions, else the terminal tab it runs
+// in, else the harness's way if it has one.
 func Go(ctx context.Context, g *monitor.Group) (string, error) {
-	if g.Desktop || g.Kind == monitor.KindApp {
-		if link := deepLink(g); link != "" {
-			return "opened " + link, openURL(ctx, link)
-		}
+	if (g.Desktop || g.Kind == monitor.KindApp) && g.Goto != nil {
+		return follow(ctx, g.Goto)
 	}
 	if g.TTY != "" && g.RootPID != 0 {
 		return focusTTY(ctx, g.TTY, g.RootPID, 0)
 	}
-	if link := deepLink(g); link != "" {
-		return "opened " + link, openURL(ctx, link)
+	if g.Goto != nil {
+		return follow(ctx, g.Goto)
 	}
 	return "", errors.New("don't know where this chat lives (no terminal and no desktop session)")
 }
 
-func deepLink(g *monitor.Group) string {
+// follow opens a harness's Goto URL or runs its command.
+func follow(ctx context.Context, gt *harness.Goto) (string, error) {
 	switch {
-	case g.Agent == "claude" && g.Kind == monitor.KindChat && g.HostSessionID != "":
-		return "claude://code/continue?session=" + url.QueryEscape(g.HostSessionID)
-	case g.Agent == "codex" && g.Kind == monitor.KindChat:
-		return "codex://threads/" + url.PathEscape(g.ID)
-	case g.Kind == monitor.KindHost && g.TTY == "" && g.Agent == "codex":
-		return "codex://"
-	case g.Kind == monitor.KindApp && g.Agent == "claude":
-		return "claude://"
-	case g.Kind == monitor.KindApp && g.Agent == "codex":
-		return "codex://"
+	case gt.URL != "":
+		return "opened " + gt.URL, openURL(ctx, gt.URL)
+	case len(gt.Command) > 0:
+		return "ran " + strings.Join(gt.Command, " "), run(ctx, gt.Command[0], gt.Command[1:]...)
 	}
-	return ""
+	return "", errors.New("the harness gave no way to go to this session")
 }
 
 func openURL(ctx context.Context, u string) error {

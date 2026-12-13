@@ -27,6 +27,8 @@ chats at once. `top` shows you a wall of `node`, `zsh` and `rustc`;
   folded into expandable groups, or tail a process's output.
 - **Subagents and projects**: see the subagents each chat spawned and group
   chats by repository (git worktrees included).
+- **Any harness**: other agents plug in through a small executable that
+  reports their sessions ([docs/plugins.md](docs/plugins.md)).
 - **Pause, resume and pin** a chat or any process tree; see run-queue wait,
   instructions per cycle and performance-core share to spot contention.
 
@@ -64,6 +66,7 @@ ainspect unpin <chat>
 ainspect guardian        # run the guardian without the UI (--watch to only observe)
 ainspect guardian log    # what the guardian saw and did
 ainspect guardian restore --all
+ainspect agents          # built-in agents and plugins found
 ```
 
 `<chat>` is a session or thread ID prefix, the PID of any of its processes,
@@ -138,6 +141,15 @@ Titles, models and token counts come from Claude's transcripts and Codex's
 state database, read-only. ainspect reads only those two environment
 variables from other processes, never sends anything over the network, and
 only acts on processes when you, or the armed guardian, ask it to.
+
+### Other agents: plugins
+
+Using a different harness, or your own? Write a small plugin, an
+executable named `ainspect-agent-<name>` that prints its sessions as JSON,
+and that agent gets everything Claude Code and Codex get. See
+**[docs/plugins.md](docs/plugins.md)** for the protocol and
+[`examples/plugins`](examples/plugins) for a working example;
+`ainspect agents` lists what ainspect has found.
 
 ### Platform support
 

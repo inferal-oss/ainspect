@@ -44,17 +44,20 @@ type Transcript struct {
 	entries []Entry
 }
 
-// Open starts following the transcript at path for agent ("claude" or
-// "codex"), loading roughly its last few megabytes.
-func Open(agent, path string) (*Transcript, error) {
+// Open starts following the transcript at path in the given format
+// ("claude", "codex", or "ainspect" for plugins), loading roughly its last
+// few megabytes.
+func Open(format, path string) (*Transcript, error) {
 	t := &Transcript{Path: path}
-	switch agent {
+	switch format {
 	case "claude":
 		t.parse = parseClaude
 	case "codex":
 		t.parse = parseCodex
+	case "ainspect", "":
+		t.parse = parseAinspect
 	default:
-		return nil, fmt.Errorf("no transcript format for %s", agent)
+		return nil, fmt.Errorf("unknown transcript format %q", format)
 	}
 	f, err := tail.Open(path, 4<<20)
 	if err != nil {
@@ -206,4 +209,27 @@ func ClaudeTitles(path string) (custom, ai string) {
 		}
 	}
 	return custom, ai
+}
+
+// parseAinspect reads ainspect's own transcript format, one JSON object
+// per line: {"time", "kind", "title", "text", "call_id", "error"}, where
+// kind is user, assistant, tool, result or reasoning.
+func parseAinspect(line string) []Entry {
+	var l struct {
+		Time   time.Time `json:"time"`
+		Kind   string    `json:"kind"`
+		Title  string    `json:"title"`
+		Text   string    `json:"text"`
+		CallID string    `json:"call_id"`
+		Error  bool      `json:"error"`
+	}
+	if json.Unmarshal([]byte(line), &l) != nil {
+		return nil
+	}
+	switch l.Kind {
+	case User, Assistant, Tool, Result, Reasoning:
+	default:
+		return nil
+	}
+	return []Entry{{Time: l.Time, Kind: l.Kind, Title: l.Title, Text: l.Text, CallID: l.CallID, Error: l.Error}}
 }
