@@ -68,7 +68,7 @@ Static facts about your harness.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `protocol` | yes | Must be `1`. |
-| `name` | yes | Short agent name shown in the AGENT column. No spaces or colons; `claude` and `codex` are taken. |
+| `name` | yes | Short agent name shown in the AGENT column. No spaces or colons. A plugin named like a built-in harness (`pi`, `gemini`, …) replaces it, for when a harness changes its format before ainspect catches up. |
 | `display` | | Longer name, used for "shown in …" (defaults to `name`). |
 | `color` | | Hex colour for the agent's name. |
 | `session_env` | | Environment variables your harness sets, **to the session ID**, in every process it starts for a session. This is the most important field; see below. |

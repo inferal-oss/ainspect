@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/inferal-oss/ainspect/internal/agents"
 	"github.com/inferal-oss/ainspect/internal/format"
+	"github.com/inferal-oss/ainspect/internal/harness/all"
 	"github.com/inferal-oss/ainspect/internal/plugin"
 )
 
@@ -27,23 +27,28 @@ is also how to check a plugin you are writing. See docs/plugins.md.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 			fmt.Fprintln(w, "AGENT\tSOURCE\tSTATUS")
-			fmt.Fprintf(w, "claude\tbuilt in\t%s\n", dirStatus(agents.ClaudeDir()))
-			fmt.Fprintf(w, "codex\tbuilt in\t%s\n", dirStatus(agents.CodexDir()))
-			reg := plugin.Default()
-			for _, p := range reg.All {
-				if p.Err != nil {
-					fmt.Fprintf(w, "%s\t%s\terror: %v\n", p.Name(), p.Path, p.Err)
+			for _, h := range all.Default() {
+				ph, ok := h.(*plugin.Harness)
+				if !ok {
+					fmt.Fprintf(w, "%s\tbuilt in\t%s\n", h.Name(), envNote(h.SessionEnv()))
 					continue
 				}
+				p := ph.Plugin()
 				sessions, err := p.Sessions(cmd.Context(), time.Second)
 				status := fmt.Sprintf("ok · %d sessions", len(sessions))
 				if err != nil {
 					status = "sessions failed: " + err.Error()
 				}
-				if env := p.Desc.SessionEnv; len(env) > 0 {
-					status += " · env " + strings.Join(env, ",")
+				if env := envNote(p.Desc.SessionEnv); env != "" {
+					status += " · " + env
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\n", p.Name(), format.Path(p.Path), status)
+				fmt.Fprintf(w, "%s\tplugin %s\t%s\n", p.Name(), format.Path(p.Path), status)
+			}
+			reg := plugin.Default()
+			for _, p := range reg.All {
+				if p.Err != nil {
+					fmt.Fprintf(w, "%s\tplugin %s\terror: %v\n", p.Name(), format.Path(p.Path), p.Err)
+				}
 			}
 			w.Flush()
 			if len(reg.All) == 0 {
@@ -59,9 +64,9 @@ is also how to check a plugin you are writing. See docs/plugins.md.`,
 	}
 }
 
-func dirStatus(dir string) string {
-	if _, err := os.Stat(dir); err != nil {
-		return "not installed (" + format.Path(dir) + ")"
+func envNote(env []string) string {
+	if len(env) == 0 {
+		return ""
 	}
-	return format.Path(dir)
+	return "env " + strings.Join(env, ",")
 }

@@ -30,7 +30,7 @@ sessions) echo '{"sessions":[{"id":"s1","pid":4242,"title":"Fix the build","cwd"
 *) echo "unknown $1" >&2; exit 2 ;;
 esac`)
 	writePlugin(t, dir, "old", `echo '{"protocol":99,"name":"old"}'`)
-	writePlugin(t, dir, "fake", `echo '{"protocol":1,"name":"claude"}'`)
+	writePlugin(t, dir, "fake", `echo '{"protocol":1,"name":"bad name"}'`)
 	if err := os.WriteFile(filepath.Join(dir, Prefix+"notexec"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +45,9 @@ esac`)
 			if p.Err == nil || !strings.Contains(p.Err.Error(), "protocol 99") {
 				t.Errorf("old plugin error: %v", p.Err)
 			}
-		case "claude", "fake":
-			if p.Err == nil || !strings.Contains(p.Err.Error(), "built in") {
-				t.Errorf("plugin claiming claude: %v", p.Err)
+		case "fake":
+			if p.Err == nil || !strings.Contains(p.Err.Error(), "spaces") {
+				t.Errorf("plugin with a bad name: %v", p.Err)
 			}
 		}
 	}

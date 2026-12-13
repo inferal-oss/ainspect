@@ -24,7 +24,10 @@ func (r *Registry) Harnesses() []harness.Harness {
 	return out
 }
 
-func (h *Harness) Name() string         { return h.p.Name() }
+func (h *Harness) Name() string { return h.p.Name() }
+
+// Plugin returns the underlying plugin.
+func (h *Harness) Plugin() *Plugin      { return h.p }
 func (h *Harness) SessionEnv() []string { return h.p.Desc.SessionEnv }
 func (h *Harness) Color() string        { return h.p.Desc.Color }
 

@@ -177,8 +177,6 @@ func (p *Plugin) describe(ctx context.Context) error {
 		return errors.New(`describe: "name" is required`)
 	case strings.ContainsAny(d.Name, ": \t"):
 		return fmt.Errorf("describe: name %q must not contain spaces or colons", d.Name)
-	case d.Name == "claude" || d.Name == "codex":
-		return fmt.Errorf("describe: %q is built in", d.Name)
 	}
 	p.Desc = d
 	return nil

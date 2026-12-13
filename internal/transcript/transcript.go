@@ -54,6 +54,10 @@ func Open(format, path string) (*Transcript, error) {
 		t.parse = parseClaude
 	case "codex":
 		t.parse = parseCodex
+	case "pi":
+		t.parse = parsePi
+	case "qwen":
+		t.parse = parseQwen
 	case "ainspect", "":
 		t.parse = parseAinspect
 	default:
