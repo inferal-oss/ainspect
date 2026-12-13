@@ -13,23 +13,32 @@ import (
 
 func TestChatState(t *testing.T) {
 	now := time.Now()
-	if got := chatState(&Group{UpdatedAt: now.Add(-30 * time.Second)}, now, false); got != "working" {
-		t.Errorf("fresh session: %q, want working", got)
+	fresh := &Group{UpdatedAt: now.Add(-30 * time.Second)}
+	stale := &Group{UpdatedAt: now.Add(-10 * time.Minute)}
+	// A tool run in flight is working, whatever the session file says.
+	if got := chatState(fresh, now, true, transcript.Assistant); got != "working" {
+		t.Errorf("tool run: %q, want working", got)
 	}
-	// A tool run in flight keeps a long-running chat working even with a
-	// stale session file: builds write nothing until they finish.
-	if got := chatState(&Group{UpdatedAt: now.Add(-time.Hour)}, now, true); got != "working" {
-		t.Errorf("tool run in flight: %q, want working", got)
+	// A turn in progress: the agent is generating a reply.
+	for _, last := range []string{transcript.User, transcript.Result, transcript.Reasoning} {
+		if got := chatState(stale, now, false, last); got != "working" {
+			t.Errorf("last %q: %q, want working", last, got)
+		}
 	}
-	if got := chatState(&Group{UpdatedAt: now.Add(-10 * time.Minute)}, now, false); got != "waiting" {
-		t.Errorf("stale session: %q, want waiting", got)
+	// Assistant prose with nothing open: the turn is finished and the
+	// harness waits for input — even moments after the last write.
+	if got := chatState(fresh, now, false, transcript.Assistant); got != "waiting" {
+		t.Errorf("turn finished: %q, want waiting", got)
 	}
-	// No session-file metadata: no evidence of idleness, so not waiting.
-	if got := chatState(&Group{}, now, false); got != "working" {
-		t.Errorf("no metadata: %q, want working", got)
+	// No transcript to read: the session file's age is the evidence.
+	if got := chatState(fresh, now, false, ""); got != "working" {
+		t.Errorf("no transcript, fresh: %q, want working", got)
+	}
+	if got := chatState(stale, now, false, ""); got != "waiting" {
+		t.Errorf("no transcript, stale: %q, want waiting", got)
 	}
 	// A chat the guardian stopped is paused, whatever else is true.
-	if got := chatState(&Group{Stopped: 1, UpdatedAt: now.Add(-30 * time.Second)}, now, true); got != "paused" {
+	if got := chatState(&Group{Stopped: 1}, now, true, transcript.User); got != "paused" {
 		t.Errorf("stopped: %q, want paused", got)
 	}
 }
@@ -43,6 +52,16 @@ func piCall(id string, ts time.Time) string {
 func piResult(id string) string {
 	return `{"type":"message","timestamp":"` + time.Now().Format(time.RFC3339Nano) +
 		`","message":{"role":"toolResult","toolCallId":"` + id + `","toolName":"bash","content":"ok"}}` + "\n"
+}
+
+func piAssistant(text string, ts time.Time) string {
+	return `{"type":"message","timestamp":"` + ts.Format(time.RFC3339Nano) +
+		`","message":{"role":"assistant","content":[{"type":"text","text":"` + text + `"}]}}` + "\n"
+}
+
+func piUser(text string, ts time.Time) string {
+	return `{"type":"message","timestamp":"` + ts.Format(time.RFC3339Nano) +
+		`","message":{"role":"user","content":"` + text + `"}}` + "\n"
 }
 
 func TestToolRun(t *testing.T) {
@@ -60,54 +79,61 @@ func TestToolRun(t *testing.T) {
 
 	// A call made moments ago and not yet answered is in flight.
 	write(piCall("c1", now.Add(-10*time.Second)))
-	if !s.toolRun(g, now) {
+	if run, _ := s.toolRun(g, now); !run {
 		t.Error("recent open call: want tool run")
 	}
 
-	// Its answer closes it.
-	write(piCall("c1", now.Add(-10*time.Second)), piResult("c1"))
-	if s.toolRun(g, now) {
-		t.Error("answered call: want no tool run")
+	// A finished turn: prose last, nothing open — not a run.
+	write(piAssistant("done", now.Add(-time.Hour)),
+		piCall("c1", now.Add(-time.Hour)), piResult("c1"),
+		piAssistant("done", now.Add(-30*time.Minute)))
+	run, last := s.toolRun(g, now)
+	if run || last != transcript.Assistant {
+		t.Errorf("finished turn: run=%v last=%q", run, last)
 	}
 
-	// An old open call with no process behind it was interrupted, not run:
-	// the agent moved on.
+	// A user message last: a turn in progress, even with no open call.
+	write(piUser("go", now.Add(-time.Hour)), piAssistant("done", now.Add(-50*time.Minute)),
+		piUser("go again", now.Add(-time.Minute)))
+	run, last = s.toolRun(g, now)
+	if run || last != transcript.User {
+		t.Errorf("user last: run=%v last=%q", run, last)
+	}
+
+	// An old open call with no process behind it was interrupted, not run.
 	write(piCall("c2", now.Add(-time.Hour)))
-	if s.toolRun(g, now) {
+	if run, _ := s.toolRun(g, now); run {
 		t.Error("abandoned call: want no tool run")
 	}
 
 	// The same old call with a process of the chat's own behind it is a
 	// long build, still running.
 	g.Procs = []*Proc{{PID: 10}, {PID: 11}}
-	if !s.toolRun(g, now) {
+	if run, _ := s.toolRun(g, now); !run {
 		t.Error("old call with process: want tool run")
 	}
 
-	// A process with no open call behind it is a server, not a run: the
-	// call that launched it already got its answer.
+	// And with a running subagent behind it: its writes go to its own file.
+	g.Procs = nil
+	g.Subagents = []Subagent{{Subagent: harness.Subagent{Running: true, UpdatedAt: now.Add(-10 * time.Second)}}}
+	if run, _ := s.toolRun(g, now); !run {
+		t.Error("old call with subagent: want tool run")
+	}
+
+	// A process with no open call behind it is a server, not a run.
+	g.Subagents = nil
 	write(piCall("c3", now.Add(-2*time.Hour)), piResult("c3"))
-	if s.toolRun(g, now) {
+	g.Procs = []*Proc{{PID: 10}, {PID: 11}}
+	if run, _ := s.toolRun(g, now); run {
 		t.Error("server process: want no tool run")
 	}
 
-	// No transcript at all: the process table is the best evidence.
-	if !s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}, {PID: 11}}}, now) {
+	// No transcript at all: the process table and subagents are the evidence.
+	if run, _ := s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}, {PID: 11}}}, now); !run {
 		t.Error("no transcript with process: want tool run")
 	}
-	if s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}}}, now) {
+	if run, _ := s.toolRun(&Group{RootPID: 10, Procs: []*Proc{{PID: 10}}}, now); run {
 		t.Error("no transcript without process: want no tool run")
-	}
-
-	// A running subagent is the chat's work in flight even with no open
-	// call and no process of its own: its writes go to its own file.
-	running := &Group{RootPID: 10, Subagents: []Subagent{{Subagent: harness.Subagent{Running: true, UpdatedAt: now.Add(-10 * time.Second)}}}}
-	if !s.toolRun(running, now) {
-		t.Error("running subagent: want tool run")
-	}
-	stale := &Group{RootPID: 10, Subagents: []Subagent{{Subagent: harness.Subagent{Running: true, UpdatedAt: now.Add(-time.Hour)}}}}
-	if s.toolRun(stale, now) {
-		t.Error("stale subagent: want no tool run")
 	}
 }
 

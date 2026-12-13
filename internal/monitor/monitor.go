@@ -238,42 +238,38 @@ type owner struct {
 // must be to count as in flight without a process behind it.
 const workingWindow = 2 * time.Minute
 
-// chatState classifies a live chat. It is paused when the guardian
-// stopped it, working while it writes to its session file or has a tool
-// run in flight (toolRun), and waiting when its terminal has been idle
-// and quiet for workingWindow with nothing running. A chat with no
-// session-file metadata counts as working: there is no evidence it is
-// idle, and crying "waiting" without evidence trains people to ignore it.
-func chatState(g *Group, now time.Time, toolRun bool) string {
+// chatState classifies a live chat. A readable transcript answers
+// directly: a tool run in flight means working, and so does a turn in
+// progress — the last entry is a user message or a tool result the agent
+// has not answered with prose yet. A last entry of assistant prose with
+// nothing open means the turn is finished and the harness waits for
+// input. Without a transcript to read, the session file's age and the
+// process table are the evidence.
+func chatState(g *Group, now time.Time, run bool, last string) string {
 	if g.Stopped > 0 {
 		return "paused"
 	}
-	if g.UpdatedAt.IsZero() || now.Sub(g.UpdatedAt) < workingWindow {
+	if run {
 		return "working"
 	}
-	if toolRun {
+	switch last {
+	case transcript.User, transcript.Result, transcript.Reasoning:
+		return "working"
+	case transcript.Assistant:
+		return "waiting"
+	}
+	if g.UpdatedAt.IsZero() || now.Sub(g.UpdatedAt) < workingWindow {
 		return "working"
 	}
 	return "waiting"
 }
 
-// toolRun reports whether a tool run is in flight for the chat. Its
-// transcript is the precise answer: a tool call made within workingWindow
-// and not yet answered by a result is running; an older open call counts
-// only with a process of the chat's own behind it — a long build is
-// still running, while an interrupted call was killed and the agent moved
-// on. A call that got its answer but left a process running is a server,
-// not a run. A chat with no transcript to read falls back to the process
-// table.
-func (s *Sampler) toolRun(g *Group, now time.Time) bool {
-	// A subagent still running is the chat's work in flight: its call
-	// stays open and the subagent writes to a file of its own, so the
-	// parent's transcript cannot say.
-	for _, sa := range g.Subagents {
-		if sa.Running && now.Sub(sa.UpdatedAt) < workingWindow {
-			return true
-		}
-	}
+// toolRun reports whether a tool run is in flight: a tool call made
+// within the window, or an open call with a process or subagent of the
+// chat's own behind it — a long build is still running, while an
+// interrupted call was killed and the agent moved on. It also returns
+// the kind of the last entry, which says whether a turn is in progress.
+func (s *Sampler) toolRun(g *Group, now time.Time) (bool, string) {
 	if g.Transcript != "" {
 		if s.scanners == nil {
 			s.scanners = map[string]*transcript.Scanner{}
@@ -288,16 +284,28 @@ func (s *Sampler) toolRun(g *Group, now time.Time) bool {
 			}
 		}
 		if sc != nil {
-			open, recent, err := sc.Poll(now, workingWindow)
-			if err == nil {
-				if recent {
-					return true
+			if st, err := sc.Poll(now, workingWindow); err == nil {
+				if st.Recent || (st.Open && (s.hasOwnProc(g) || s.runningSubagent(g, now))) {
+					return true, st.Last
 				}
-				return open && s.hasOwnProc(g)
+				return false, st.Last
 			}
 		}
 	}
-	return s.hasOwnProc(g)
+	// No transcript to read: the process table and subagents are the evidence.
+	return s.hasOwnProc(g) || s.runningSubagent(g, now), ""
+}
+
+// runningSubagent reports whether one of the chat's subagents is still
+// running: its work is the chat's work in flight, and its writes go to a
+// file of its own.
+func (s *Sampler) runningSubagent(g *Group, now time.Time) bool {
+	for _, sa := range g.Subagents {
+		if sa.Running && now.Sub(sa.UpdatedAt) < workingWindow {
+			return true
+		}
+	}
+	return false
 }
 
 // hasOwnProc reports whether the chat has a process of its own other than
@@ -472,7 +480,8 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 			// and idle groups speak for themselves — the TUI filter and
 			// the lingering rules read those.
 			if g.Status == "" && !g.Ended && !g.Idle {
-				g.Status = chatState(g, now, s.toolRun(g, now))
+				run, last := s.toolRun(g, now)
+				g.Status = chatState(g, now, run, last)
 			}
 		}
 		if root := byPID[g.RootPID]; root != nil {

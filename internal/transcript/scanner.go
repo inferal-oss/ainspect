@@ -16,6 +16,7 @@ type Scanner struct {
 	parse  parser
 	offset int64
 	fi     os.FileInfo          // the file as of the last read, to spot replacement
+	last   string               // kind of the last entry parsed
 	open   map[string]time.Time // open tool call ID → when it was made
 }
 
@@ -83,20 +84,27 @@ func (s *Scanner) align() error {
 }
 
 // Poll reads whatever has been appended since the last call and reports
-// the open tool calls. recent reports the subset made within window of
-// now: a call older than that with no process running behind it is more
-// likely abandoned than in flight.
-func (s *Scanner) Poll(now time.Time, window time.Duration) (open, recent bool, err error) {
+// what the transcript says about the chat's activity.
+func (s *Scanner) Poll(now time.Time, window time.Duration) (ScanState, error) {
 	if err := s.read(); err != nil {
-		return false, false, err
+		return ScanState{}, err
 	}
+	st := ScanState{Open: len(s.open) > 0, Last: s.last}
 	cutoff := now.Add(-window)
 	for _, t := range s.open {
 		if !t.IsZero() && t.After(cutoff) {
-			return true, true, nil
+			st.Recent = true
+			return st, nil
 		}
 	}
-	return len(s.open) > 0, false, nil
+	return st, nil
+}
+
+// ScanState is what a Poll says about a transcript.
+type ScanState struct {
+	Open   bool   // a tool call is open: made, not answered
+	Recent bool   // an open call was made within the window
+	Last   string // kind of the last entry: user, assistant, result, reasoning…
 }
 
 // read consumes complete lines from the offset on, updating the open set.
@@ -152,9 +160,11 @@ func (s *Scanner) read() error {
 	return nil
 }
 
-// consume updates the open set from one transcript line.
+// consume updates the open set and the last entry from one transcript
+// line.
 func (s *Scanner) consume(line []byte) {
 	for _, e := range s.parse(string(line)) {
+		s.last = e.Kind
 		switch e.Kind {
 		case Tool:
 			if e.CallID != "" {

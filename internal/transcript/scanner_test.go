@@ -47,34 +47,34 @@ func TestScanner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	open, recent, err := sc.Poll(now, 2*time.Minute)
-	if err != nil || !open || !recent {
-		t.Fatalf("fresh call: open=%v recent=%v err=%v", open, recent, err)
+	st, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || !st.Open || !st.Recent || st.Last != Tool {
+		t.Fatalf("fresh call: %+v err=%v", st, err)
 	}
 
 	// An appended answer closes it: only the new line is read.
 	appendLines(piResult("c1"))
-	if open, recent, err = sc.Poll(now, 2*time.Minute); err != nil || open || recent {
-		t.Fatalf("answered call: open=%v recent=%v err=%v", open, recent, err)
+	if st, err = sc.Poll(now, 2*time.Minute); err != nil || st.Open || st.Recent || st.Last != Result {
+		t.Fatalf("answered call: %+v err=%v", st, err)
 	}
 
 	// An old open call is not recent: more likely abandoned than running.
 	write(piCall("c2", "bash", now.Add(-time.Hour)))
-	if open, recent, err = sc.Poll(now, 2*time.Minute); err != nil || !open || recent {
-		t.Fatalf("old call: open=%v recent=%v err=%v", open, recent, err)
+	if st, err = sc.Poll(now, 2*time.Minute); err != nil || !st.Open || st.Recent {
+		t.Fatalf("old call: %+v err=%v", st, err)
 	}
 
 	// A partial trailing line is left for the next read: it may still be
 	// being written. The result below is incomplete, so c2 stays open.
 	half := piResult("c2")
 	appendLines(half[:len(half)-1])
-	if open, _, err = sc.Poll(now, 2*time.Minute); err != nil || !open {
-		t.Fatalf("partial line consumed: open=%v err=%v", open, err)
+	if st, err = sc.Poll(now, 2*time.Minute); err != nil || !st.Open {
+		t.Fatalf("partial line consumed: %+v err=%v", st, err)
 	}
 	// Completing the line consumes it, and c2 closes.
 	appendLines("\n")
-	if open, _, err = sc.Poll(now, 2*time.Minute); err != nil || open {
-		t.Fatalf("completed line not consumed: open=%v err=%v", open, err)
+	if st, err = sc.Poll(now, 2*time.Minute); err != nil || st.Open {
+		t.Fatalf("completed line not consumed: %+v err=%v", st, err)
 	}
 
 	if _, err := Scan("nope", path); err == nil {
@@ -97,9 +97,9 @@ func TestScannerTailWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	open, recent, err := sc.Poll(now, 2*time.Minute)
-	if err != nil || !open || !recent {
-		t.Fatalf("tail scan: open=%v recent=%v err=%v", open, recent, err)
+	st, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || !st.Open || !st.Recent {
+		t.Fatalf("tail scan: %+v err=%v", st, err)
 	}
 
 	// An open call older than the window is abandoned history, not in
@@ -111,7 +111,7 @@ func TestScannerTailWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if open, _, err = sc2.Poll(now, 2*time.Minute); err != nil || open {
-		t.Fatalf("old call in tail scan: open=%v err=%v", open, err)
+	if st, err = sc2.Poll(now, 2*time.Minute); err != nil || st.Open {
+		t.Fatalf("old call in tail scan: %+v err=%v", st, err)
 	}
 }
