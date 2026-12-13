@@ -77,17 +77,21 @@ type model struct {
 	helpView  bool     // the key reference replaces chats and processes
 	quitAsk   bool     // asking whether to undo interventions before quitting
 	confirm   *confirm // a yes/no question in the footer
-	endedSeen map[string]bool
-	pins      map[pinKey]bool
-	prompt    *prompt // a one-line question in the footer (Linux CPU list)
-	guard     *guardian.Guardian
-	guardView bool           // the guardian view replaces chats and processes
-	arm       *arm.Peer      // ARM's host guardian
-	ivSel     int            // selected intervention in the guardian view
-	logOffset int            // scroll position of the guardian event log
-	order     map[string]int // row position by group key, from the last refresh
-	resort    bool           // re-sort once even though frozen
-	lay       layout
+	// showEnded lists ended chats with nothing left running; hiddenEnded
+	// counts those hidden otherwise.
+	showEnded   bool
+	hiddenEnded int
+	endedSeen   map[string]bool
+	pins        map[pinKey]bool
+	prompt      *prompt // a one-line question in the footer (Linux CPU list)
+	guard       *guardian.Guardian
+	guardView   bool           // the guardian view replaces chats and processes
+	arm         *arm.Peer      // ARM's host guardian
+	ivSel       int            // selected intervention in the guardian view
+	logOffset   int            // scroll position of the guardian event log
+	order       map[string]int // row position by group key, from the last refresh
+	resort      bool           // re-sort once even though frozen
+	lay         layout
 
 	lastClickKey string
 	lastClickAt  time.Time
@@ -449,6 +453,14 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "h":
 		m.opts.ShowHosts = !m.opts.ShowHosts
 		m.refreshView()
+	case "e":
+		m.showEnded = !m.showEnded
+		m.refreshView()
+		if m.showEnded {
+			m.notify(msgInfo, "Showing ended chats with nothing left running", "they stay listed for "+monitor.Linger.String()+" · e to hide")
+		} else {
+			m.notify(msgInfo, "Hiding ended chats with nothing left running", "e to show")
+		}
 	case "t":
 		m.tree = !m.tree
 		m.refreshView()
@@ -667,9 +679,14 @@ func (m *model) refreshView() {
 		return
 	}
 	m.groups = m.groups[:0]
+	m.hiddenEnded = 0
 	f := strings.ToLower(m.filter)
 	for _, g := range m.snap.Groups {
 		if !m.opts.ShowHosts && g.Kind != monitor.KindChat {
+			continue
+		}
+		if g.Idle && g.Status == "ended" && !m.showEnded {
+			m.hiddenEnded++
 			continue
 		}
 		if f != "" && !matches(g, f) {

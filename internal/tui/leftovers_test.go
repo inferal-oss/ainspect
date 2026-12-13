@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/inferal-oss/ainspect/internal/guardian"
@@ -89,5 +90,29 @@ func TestEndedChatOffersCleanup(t *testing.T) {
 	}
 	if cmd := m.confirmKey("n"); cmd != nil {
 		t.Fatal("n must not resume")
+	}
+}
+
+// TestEndedWithoutProcessesHidden: an ended chat with nothing left running
+// is hidden until e shows it; one with leftovers always shows.
+func TestEndedWithoutProcessesHidden(t *testing.T) {
+	now := time.Now()
+	gone := &monitor.Group{Key: "claude:gone", Agent: "claude", Kind: monitor.KindChat, ID: "gone", Title: "Done", Idle: true, Status: "ended"}
+	idle := &monitor.Group{Key: "codex:idle", Agent: "codex", Kind: monitor.KindChat, ID: "idle", Title: "Between runs", Idle: true, Status: "idle"}
+	left := &monitor.Group{Key: "claude:left", Agent: "claude", Kind: monitor.KindChat, ID: "left", Title: "Leftovers", Ended: true,
+		Status: "ended", Procs: []*monitor.Proc{{PID: 1, Name: "node"}}}
+	m := &model{guard: guardian.New(guardian.DefaultPolicy(), guardian.System{}, nil), opts: Options{Sort: "cpu", ShowHosts: true},
+		history: map[string][]float64{}, width: 140, height: 30}
+	m.snap = &monitor.Snapshot{Time: now, NumCPU: 8, Groups: []*monitor.Group{gone, idle, left}}
+	m.refreshView()
+	if len(m.groups) != 2 || m.groupByKey("claude:gone") >= 0 || m.hiddenEnded != 1 {
+		t.Fatalf("shown %d, hidden %d", len(m.groups), m.hiddenEnded)
+	}
+	if out := ansi.Strip(m.chatsPanel(140, 0, 10)); !strings.Contains(out, "1 ended hidden (e)") {
+		t.Fatalf("no hint:\n%s", out)
+	}
+	m.key(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	if len(m.groups) != 3 || m.hiddenEnded != 0 {
+		t.Fatalf("e didn't show them: %d", len(m.groups))
 	}
 }

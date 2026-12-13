@@ -448,6 +448,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	if m.opts.ShowHosts {
 		title = fmt.Sprintf("chats %d · hosts %d", nChats, len(m.groups)-nChats)
 	}
+	if m.hiddenEnded > 0 {
+		title += fmt.Sprintf(" · %d ended hidden (e)", m.hiddenEnded)
+	}
 	var right []string
 	if m.paused {
 		right = append(right, lipgloss.NewStyle().Foreground(colWarn).Render("paused"))
@@ -942,6 +945,7 @@ var helpSections = []struct {
 		{[]string{"tab"}, "chats ⇄ process pane"},
 		{[]string{"/"}, "filter by title, folder, id, agent, model"},
 		{[]string{"h"}, "show or hide shared hosts and apps"},
+		{[]string{"e"}, "show or hide ended chats with nothing left running"},
 	}},
 	{"Sorting", []helpKey{
 		{[]string{"←", "→"}, "change sort (or click a column header)"},

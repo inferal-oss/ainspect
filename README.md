@@ -152,6 +152,7 @@ WezTerm, tmux); `-y` skips the question.
 | <kbd>f</kbd> | Freeze row order while values keep updating |
 | <kbd>/</kbd> | Filter |
 | <kbd>h</kbd> | Show or hide shared hosts and desktop apps |
+| <kbd>e</kbd> | Show or hide ended chats with nothing left running (hidden by default) |
 | <kbd>+</kbd> <kbd>-</kbd> | Refresh slower or faster |
 | <kbd>?</kbd> | All keys |
 
