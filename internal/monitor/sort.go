@@ -43,6 +43,35 @@ func SortFunc(by string) (func(a, b *Group) bool, error) {
 		return func(a, b *Group) bool { return len(a.Procs) > len(b.Procs) }, nil
 	case "recent":
 		return func(a, b *Group) bool { return a.UpdatedAt.After(b.UpdatedAt) }, nil
+	case "state":
+		return func(a, b *Group) bool {
+			if ra, rb := stateRank(a.Status), stateRank(b.Status); ra != rb {
+				return ra < rb
+			}
+			// Within a state, the most recently active leads.
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}, nil
 	}
 	return nil, fmt.Errorf("unknown sort key %q", by)
+}
+
+// stateRank orders chats by what needs the user: waiting first, then work
+// in flight, then what can wait, ended last. An unknown status sits at the
+// back so a harness inventing one does not jump the queue.
+func stateRank(status string) int {
+	switch status {
+	case "waiting":
+		return 0
+	case "working", "busy":
+		return 1
+	case "paused":
+		return 2
+	case "idle":
+		return 3
+	case "orphaned":
+		return 4
+	case "ended":
+		return 5
+	}
+	return 6
 }

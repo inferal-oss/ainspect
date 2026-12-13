@@ -151,7 +151,7 @@ func (s *Snapshot) NumProcs() int {
 }
 
 // SortKeys lists the accepted sort keys, in TUI cycling order.
-var SortKeys = []string{"cpu", "mem", "disk", "net", "procs", "recent"}
+var SortKeys = []string{"cpu", "mem", "disk", "net", "procs", "recent", "state"}
 
 type prevSample struct {
 	usage  proc.Usage
