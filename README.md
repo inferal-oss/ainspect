@@ -142,7 +142,10 @@ log. Headless: `ainspect guardian` (`--watch` to only assess),
 ## top keys
 
 `↑↓`/wheel select · `enter`/double-click go · `o` chat log / process output ·
-`t` inline process trees ·
+`t` subagents under their
+chats (Codex child threads with their own processes and metrics; Claude
+subagents, which run inside the parent process, as info rows; running ones
+and those active in the last 15 minutes) ·
 `tab` process pane · `s` scheduling columns · `a` pin/unpin · `P` toggles
 grouping chats by project, on by default (`--projects=false` to start
 ungrouped; worktrees count as their repository) · `z` pause/resume the chat (or, in the process pane, the

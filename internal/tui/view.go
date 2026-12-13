@@ -34,9 +34,11 @@ type layout struct {
 }
 
 type rowRef struct {
-	group   int // -1 for the hosts divider, -2 for a project heading
-	proc    int // -1 for the group's own row
+	group   int // -1 hosts divider, -2 project heading, -3 subagent info row
+	proc    int // -1 for the group's own row; subagent index for -3
 	project string
+	parent  int  // for -3: the chat the subagent belongs to
+	child   bool // a Codex child thread shown under its parent
 }
 
 type sortCol struct {
@@ -274,11 +276,22 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	addCol("SEEN", wSeen, true, "recent")
 	body := []string{styleHeader.Render(hdr.String())}
 
-	// Flatten groups (and, in tree mode, their processes) into lines.
+	// Flatten groups into lines. In tree mode a chat's subagents follow it:
+	// Codex child threads with processes as full rows (refreshView put them
+	// right after their parent), other subagents as info rows.
 	var refs []rowRef
 	selLine := 0
+	var pending []rowRef // info rows for the current parent, after its children
+	flush := func() {
+		refs = append(refs, pending...)
+		pending = nil
+	}
 	for i, g := range m.groups {
-		if m.byProject && g.Kind == monitor.KindChat && (i == 0 || m.groups[i-1].Project.Key != g.Project.Key) {
+		child := m.tree && m.nestedChild(g)
+		if !child {
+			flush()
+		}
+		if !child && m.byProject && g.Kind == monitor.KindChat && (i == 0 || m.groups[i-1].Project.Key != g.Project.Key || m.nestedChild(m.groups[i-1]) && m.parentOf(m.groups[i-1]).Project.Key != g.Project.Key) {
 			refs = append(refs, rowRef{group: -2, proc: -1, project: g.Project.Key})
 		}
 		if g.Kind != monitor.KindChat && (i == 0 || m.groups[i-1].Kind == monitor.KindChat) {
@@ -287,13 +300,16 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		if i == m.sel {
 			selLine = len(refs)
 		}
-		refs = append(refs, rowRef{group: i, proc: -1})
-		if m.tree {
-			for j := range g.Procs {
-				refs = append(refs, rowRef{group: i, proc: j})
+		refs = append(refs, rowRef{group: i, proc: -1, child: child})
+		if m.tree && !child {
+			for j, sa := range g.Subagents {
+				if sa.Key == "" || m.groupByKey(sa.Key) < 0 {
+					pending = append(pending, rowRef{group: -3, proc: j, parent: i})
+				}
 			}
 		}
 	}
+	flush()
 	rows := h - 3
 	if selLine < m.offset {
 		m.offset = selLine
@@ -315,16 +331,16 @@ func (m *model) chatsPanel(w, y0, h int) string {
 			body = append(body, m.projectRow(ref.project, c))
 			continue
 		}
+		if ref.group == -3 {
+			body = append(body, m.subagentRow(m.groups[ref.parent], ref.proc, c))
+			continue
+		}
 		if ref.group < 0 {
 			label := " shared hosts & desktop apps "
 			body = append(body, styleDim.Render("──"+label+strings.Repeat("─", max(inner-2-len(label), 0))))
 			continue
 		}
 		g := m.groups[ref.group]
-		if ref.proc >= 0 {
-			body = append(body, m.inlineProcRow(g.Procs[ref.proc], c))
-			continue
-		}
 		selected := ref.group == m.sel
 		marker := "  "
 		if selected {
@@ -336,6 +352,10 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		}
 		agent := agentStyle(g.Agent).Render(fit(label, c.agentW))
 		title := styleText.Render(g.Title)
+		if ref.child {
+			agent = strings.Repeat(" ", c.agentW)
+			title = styleDim.Render("↳ ") + agentStyle(g.Agent).Render(m.subagentTitle(g)) + styleDim.Render("  "+g.Title)
+		}
 		if g.Kind != monitor.KindChat {
 			title = styleDim.Render(g.Title)
 		}
@@ -393,7 +413,7 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		right = append(right, styleDim.Render("filter ")+styleKey.Render(m.filter+cursor))
 	}
 	if m.tree {
-		right = append(right, styleKey.Render("tree"))
+		right = append(right, styleKey.Render("subagents"))
 	}
 	if m.byProject {
 		right = append(right, styleKey.Render("by project"))
@@ -403,31 +423,6 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	}
 	right = append(right, styleDim.Render("sort ")+styleKey.Render(m.opts.Sort))
 	return box(title, strings.Join(right, "  "), body, w, h, m.focus == focusChats)
-}
-
-// inlineProcRow renders a process under its chat in tree mode, aligned with
-// the chat columns.
-func (m *model) inlineProcRow(p *monitor.Proc, c chatCols) string {
-	name := styleDim.Render(p.Tree) + m.procName(p) + styleDim.Render(p.Args())
-	pre := strings.Repeat(" ", wMark) + styleDim.Render(fit(fmt.Sprint(p.PID), c.agentW))
-	line := pre + fit(name, c.titleW+c.sparkW) + padLeft("", wProcs)
-	cpu := padLeft(fmt.Sprintf("%.1f", p.CPUPct), wCPU)
-	mem := padLeft(format.Bytes(float64(p.Mem)), wMem)
-	if p.Idle() {
-		line += styleDim.Render(cpu + mem)
-	} else {
-		line += gradStyle(p.CPUPct/200).Render(cpu) + memStyle(p.Mem).Render(mem)
-	}
-	if c.sched {
-		line += m.schedCells(p.Sched, p.CPUPct)
-	}
-	if c.disk {
-		line += styleDim.Render(padLeft(format.RatePair(p.DiskReadRate, p.DiskWriteRate), wRate))
-	}
-	if c.net {
-		line += styleDim.Render(padLeft(format.RatePair(p.NetInRate, p.NetOutRate), wRate))
-	}
-	return line
 }
 
 func (m *model) detailPanel(w, y0, h int) string {
@@ -535,7 +530,7 @@ func (m *model) footer(w int) string {
 		}
 	} else {
 		keys = []struct{ k, d string }{
-			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"o", "chat log / output"}, {"s", "sched"}, {"P", "by project"}, {"a", "pin"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
+			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "subagents"}, {"o", "chat log / output"}, {"s", "sched"}, {"P", "by project"}, {"a", "pin"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
 			{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
 			{"mouse", "click · dbl-click go · wheel"},
 		}
@@ -757,4 +752,72 @@ func (m *model) projectRow(key string, c chatCols) string {
 		gradStyle(cpu/200).Bold(true).Render(padLeft(fmt.Sprintf("%.1f", cpu), wCPU)) +
 		memStyle(mem).Bold(true).Render(padLeft(format.Bytes(float64(mem)), wMem))
 	return line
+}
+
+// nestedChild reports whether g is a Codex child thread whose parent chat is
+// also listed, so tree mode shows it under that parent.
+func (m *model) nestedChild(g *monitor.Group) bool {
+	return g.ParentKey != "" && m.groupByKey(g.ParentKey) >= 0
+}
+
+func (m *model) parentOf(g *monitor.Group) *monitor.Group {
+	if i := m.groupByKey(g.ParentKey); i >= 0 {
+		return m.groups[i]
+	}
+	return g
+}
+
+func (m *model) groupByKey(key string) int {
+	for i, g := range m.groups {
+		if g.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// subagentTitle names a child thread as its parent lists it.
+func (m *model) subagentTitle(g *monitor.Group) string {
+	if i := m.groupByKey(g.ParentKey); i >= 0 {
+		for _, sa := range m.groups[i].Subagents {
+			if sa.Key == g.Key {
+				return subagentName(sa)
+			}
+		}
+	}
+	return "subagent"
+}
+
+func subagentName(sa monitor.Subagent) string {
+	name := sa.Name
+	if sa.Type != "" && sa.Type != sa.Name {
+		name += " (" + sa.Type + ")"
+	}
+	return name
+}
+
+// subagentRow is an info row for a subagent without processes of its own.
+func (m *model) subagentRow(g *monitor.Group, j int, c chatCols) string {
+	sa := g.Subagents[j]
+	desc := ""
+	if sa.Description != "" {
+		desc = "  " + sa.Description
+	}
+	title := styleDim.Render("↳ ") + agentStyle(g.Agent).Render(subagentName(sa)) + styleDim.Render(desc)
+	line := strings.Repeat(" ", wMark+c.agentW) + fit(title, c.titleW+c.sparkW) +
+		styleDim.Render(padLeft("-", wProcs)+padLeft("-", wCPU)+padLeft("-", wMem))
+	if c.sched {
+		line += strings.Repeat(" ", wSched)
+	}
+	if c.disk {
+		line += strings.Repeat(" ", wRate)
+	}
+	if c.net {
+		line += strings.Repeat(" ", wRate)
+	}
+	state := styleDim.Render(padLeft("done", wState))
+	if sa.Running {
+		state = lipgloss.NewStyle().Foreground(colOK).Render(padLeft("running", wState))
+	}
+	return line + state + styleDim.Render(padLeft(format.Ago(sa.UpdatedAt, m.snap.Time), wSeen))
 }

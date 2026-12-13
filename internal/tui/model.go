@@ -328,6 +328,10 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshView()
 	case "t":
 		m.tree = !m.tree
+		m.refreshView()
+		if m.tree {
+			m.notify(msgInfo, "Subagents shown under their chats", "t to hide")
+		}
 	case "P":
 		m.byProject = !m.byProject
 		m.refreshView()
@@ -545,6 +549,24 @@ func (m *model) refreshView() {
 			}
 			return rank[a.Project.Key] - rank[b.Project.Key]
 		})
+	}
+	if m.tree {
+		// Children directly after their parent so selection follows the
+		// tree's display order.
+		var top []*monitor.Group
+		kids := map[string][]*monitor.Group{}
+		for _, g := range m.groups {
+			if g.ParentKey != "" && m.groupByKey(g.ParentKey) >= 0 {
+				kids[g.ParentKey] = append(kids[g.ParentKey], g)
+			} else {
+				top = append(top, g)
+			}
+		}
+		m.groups = m.groups[:0]
+		for _, g := range top {
+			m.groups = append(m.groups, g)
+			m.groups = append(m.groups, kids[g.Key]...)
+		}
 	}
 	m.order = make(map[string]int, len(m.groups))
 	for i, g := range m.groups {

@@ -78,6 +78,10 @@ type Group struct {
 	Inferred bool
 	// Project is the repository the chat works in (chats only).
 	Project Project
+	// Subagents the chat spawned, running or recently active.
+	Subagents []Subagent
+	// ParentKey is the spawning chat's key for a Codex child thread.
+	ParentKey string
 
 	CPUPct                float64
 	Mem                   uint64
@@ -162,10 +166,11 @@ type Sampler struct {
 
 	details map[proc.Key]cachedDetails
 
-	claudeLast map[int]knownClaude     // last good registry entry per live process
-	titles     map[string]*claudeTitle // per Claude session: transcript path and title
-	projects   map[string]Project      // by working directory
-	recent     map[string]recentGroup  // chats seen lately, for lingering
+	claudeLast map[int]knownClaude      // last good registry entry per live process
+	titles     map[string]*claudeTitle  // per Claude session: transcript path and title
+	projects   map[string]Project       // by working directory
+	subagents  map[string]subagentCache // per chat key
+	recent     map[string]recentGroup   // chats seen lately, for lingering
 	prev       map[proc.Key]prevSample
 	prevTime   time.Time
 	prevCPU    sys.CPUTimes
@@ -180,6 +185,7 @@ func NewSampler() *Sampler {
 		claudeLast: map[int]knownClaude{},
 		titles:     map[string]*claudeTitle{},
 		projects:   map[string]Project{},
+		subagents:  map[string]subagentCache{},
 		recent:     map[string]recentGroup{},
 		prev:       map[proc.Key]prevSample{},
 	}
@@ -341,6 +347,7 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	s.prevTime = now
 
 	s.enrichCodex(groups)
+	s.attachSubagents(groups, now)
 	for _, g := range groups {
 		if g.Kind == KindChat {
 			g.Project = s.project(g.CWD)
@@ -664,7 +671,7 @@ func (s *Sampler) linger(live map[string]*Group, now time.Time) []*Group {
 			Title: r.g.Title, CWD: r.g.CWD, Model: r.g.Model, Tokens: r.g.Tokens,
 			UpdatedAt: r.g.UpdatedAt, RootPID: r.g.RootPID, TTY: r.g.TTY,
 			Desktop: r.g.Desktop, HostSessionID: r.g.HostSessionID, Transcript: r.g.Transcript,
-			Idle: true, Status: "idle", Project: r.g.Project,
+			Idle: true, Status: "idle", Project: r.g.Project, ParentKey: r.g.ParentKey,
 		}
 		if g.Agent == "claude" && g.RootPID != 0 {
 			g.Status = "ended" // the agent process itself is gone
