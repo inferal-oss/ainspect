@@ -179,3 +179,36 @@ func TestHostsAnchorTheirSessions(t *testing.T) {
 		t.Fatalf("hosted session %+v", o)
 	}
 }
+
+type resumeHarness struct{ *fakeHarness }
+
+func (resumeHarness) ResumeCommand(id string) []string { return []string{"rooty", "--resume", id} }
+
+// TestEndedChats: a chat the harness reports ended is only marked so on
+// the second sample in a row, never while a live host anchors it, and
+// gets its resume command.
+func TestEndedChats(t *testing.T) {
+	h := resumeHarness{rootHarness()}
+	h.described = map[string]harness.Session{"gone": {ID: "gone", Ended: true}, "hosted": {ID: "hosted", Ended: true}}
+	s := NewSamplerWith([]harness.Harness{h})
+	byPID := map[int]*proc.Info{70: {PID: 70}}
+	groups := func() map[string]*Group {
+		gs := map[string]*Group{
+			"rooty:gone":   {Key: "rooty:gone", Agent: "rooty", Kind: KindChat, ID: "gone", Procs: []*Proc{{PID: 80}}},
+			"rooty:hosted": {Key: "rooty:hosted", Agent: "rooty", Kind: KindChat, ID: "hosted", RootPID: 70, Procs: []*Proc{{PID: 81}}},
+		}
+		s.describe(context.Background(), gs)
+		s.markEnded(gs, byPID)
+		return gs
+	}
+	if g := groups()["rooty:gone"]; g.Ended {
+		t.Fatal("ended on the first report")
+	}
+	gs := groups()
+	if g := gs["rooty:gone"]; !g.Ended || g.Status != "ended" || len(g.Resume) != 3 || g.Resume[2] != "gone" {
+		t.Fatalf("ended chat %+v", g)
+	}
+	if g := gs["rooty:hosted"]; g.Ended {
+		t.Fatal("a chat anchored to a live host is not ended")
+	}
+}

@@ -55,6 +55,10 @@ type Policy struct {
 	// growing, the largest tool run is paused anyway so the system can
 	// page it out without it thrashing back in.
 	MinPauseMem uint64
+	// MinLeftoverMem is the footprint at which, at high or critical, a
+	// tool run left over from an ended chat is paused before anything in a
+	// live chat is touched: nobody is waiting on it.
+	MinLeftoverMem uint64
 
 	// Recover is how long memory must stay ok before an episode closes and
 	// the guardian resumes what it paused and restores what it lowered.
@@ -78,7 +82,8 @@ func DefaultPolicy() Policy {
 		MinGrowth: 4 << 20,
 		MinCPU:    100,
 
-		MinPauseMem: 2 << 30,
+		MinPauseMem:    2 << 30,
+		MinLeftoverMem: 256 << 20,
 
 		Recover:   time.Minute,
 		Budget:    12,
@@ -561,6 +566,7 @@ type candidate struct {
 	growth float64 // bytes/s over the window
 	mem    uint64
 	cpu    float64
+	ended  bool // left over from a chat whose agent has exited
 }
 
 // candidates groups each chat's processes into tool-run subtrees: the
@@ -586,7 +592,7 @@ func (g *Guardian) candidates(snap *monitor.Snapshot) []*candidate {
 				continue // the agent itself
 			}
 			if p.Depth == toolDepth {
-				cur = &candidate{group: grp, root: p}
+				cur = &candidate{group: grp, root: p, ended: grp.Ended}
 				out = append(out, cur)
 			}
 			if cur == nil {
@@ -635,6 +641,15 @@ func (g *Guardian) intervene(snap *monitor.Snapshot) (Event, bool) {
 	}
 	notDeprioritized := func(c *candidate) bool { return g.InterventionFor(c.root) == nil }
 
+	// Leftovers of ended chats go first: pausing them costs no one any work.
+	if st.Level >= LevelHigh {
+		sort.Slice(cands, func(i, j int) bool { return cands[i].mem > cands[j].mem })
+		for _, c := range cands {
+			if c.ended && c.mem >= g.Policy.MinLeftoverMem {
+				return g.pause(snap, c, "memory "+st.Level.String()+", left over from an ended chat: "+st.Reason), true
+			}
+		}
+	}
 	switch {
 	case st.Level == LevelCritical:
 		if c := byGrowth(); c != nil {
@@ -655,7 +670,13 @@ func (g *Guardian) intervene(snap *monitor.Snapshot) (Event, bool) {
 		}
 	}
 	if st.CPUHot {
-		sort.Slice(cands, func(i, j int) bool { return cands[i].cpu > cands[j].cpu })
+		// Leftovers of ended chats first, then the heaviest.
+		sort.Slice(cands, func(i, j int) bool {
+			if cands[i].ended != cands[j].ended {
+				return cands[i].ended
+			}
+			return cands[i].cpu > cands[j].cpu
+		})
 		for _, c := range cands {
 			if c.cpu >= g.Policy.MinCPU && notDeprioritized(c) {
 				return g.deprioritize(snap, c, "CPU saturated: "+st.Reason), true

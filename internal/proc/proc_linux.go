@@ -40,6 +40,7 @@ type statFields struct {
 	ppid         int
 	tty          int64
 	stopped      bool
+	zombie       bool
 	majflt       uint64
 	utime, stime uint64
 	startTicks   uint64
@@ -66,6 +67,7 @@ func readStat(pid int) (statFields, error) {
 	sf.ppid, _ = strconv.Atoi(f[1])
 	sf.tty, _ = strconv.ParseInt(f[4], 10, 64)
 	sf.stopped = f[0] == "T"
+	sf.zombie = f[0] == "Z" || f[0] == "X"
 	if sf.tty == 0 {
 		sf.tty = -1
 	}
@@ -109,6 +111,7 @@ func List() ([]Info, error) {
 			Start:   bt.Add(time.Duration(sf.startTicks) * time.Second / clockTicks),
 			TTY:     sf.tty,
 			Stopped: sf.stopped,
+			Zombie:  sf.zombie,
 		})
 	}
 	return out, nil

@@ -76,6 +76,8 @@ type model struct {
 	byProject bool     // group chats under their projects
 	helpView  bool     // the key reference replaces chats and processes
 	quitAsk   bool     // asking whether to undo interventions before quitting
+	confirm   *confirm // a yes/no question in the footer
+	endedSeen map[string]bool
 	pins      map[pinKey]bool
 	prompt    *prompt // a one-line question in the footer (Linux CPU list)
 	guard     *guardian.Guardian
@@ -341,6 +343,9 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.confirm != nil {
+		return m, m.confirmKey(k)
+	}
 	if m.quitAsk {
 		switch k {
 		case "r", "R":
@@ -476,6 +481,8 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "z":
 		return m, m.togglePause()
+	case "K":
+		m.askKill()
 	case "f":
 		m.frozen = !m.frozen
 		if m.frozen {
@@ -503,7 +510,19 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) jump(g *monitor.Group) tea.Cmd {
-	m.notify(msgInfo, "Going to "+g.Title+"…", "")
+	if g.Ended && len(g.Resume) > 0 {
+		m.askResume(g)
+		return nil
+	}
+	return m.jumpNow(g)
+}
+
+func (m *model) jumpNow(g *monitor.Group) tea.Cmd {
+	if g.Ended && len(g.Resume) > 0 {
+		m.notify(msgInfo, "Resuming "+g.Title+" in a new tab…", "")
+	} else {
+		m.notify(msgInfo, "Going to "+g.Title+"…", "")
+	}
 	ctx := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -576,6 +595,7 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		m.refreshView()
 		return
 	}
+	m.noticeEnded(s)
 	for _, e := range m.guard.Observe(s) {
 		switch e.Kind {
 		case guardian.EventPause, guardian.EventDeprioritize:

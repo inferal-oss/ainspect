@@ -4,6 +4,7 @@ package format
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -124,4 +125,13 @@ func shortPath(p string) string {
 		return p
 	}
 	return "…/" + strings.Join(parts[len(parts)-2:], "/")
+}
+
+// Ports renders listening ports as ":3000 :5173", or "" for none.
+func Ports(ports []int) string {
+	out := make([]string, len(ports))
+	for i, p := range ports {
+		out[i] = ":" + strconv.Itoa(p)
+	}
+	return strings.Join(out, " ")
 }

@@ -114,6 +114,7 @@ func (s *Sampler) describe(ctx context.Context, groups map[string]*Group) {
 }
 
 func applySession(g *Group, sess harness.Session) {
+	g.Ended = sess.Ended
 	if sess.Title != "" {
 		g.Title = sess.Title
 	}
@@ -229,6 +230,37 @@ func (s *Sampler) inferByCWD(ctx context.Context, byPID map[int]*proc.Info, owne
 				}
 			}
 			walk(r)
+		}
+	}
+}
+
+// markEnded confirms the chats harnesses report ended. A chat still
+// anchored to a live host of its harness (a one-off `claude -p`) has not
+// ended, and a chat must be reported ended twice in a row, so a registry
+// read that races a rewrite can't turn a live chat into leftovers. Ended
+// chats get their resume command and their processes' listening ports.
+func (s *Sampler) markEnded(groups map[string]*Group, byPID map[int]*proc.Info) {
+	prev := s.ended
+	s.ended = map[string]bool{}
+	for key, g := range groups {
+		if !g.Ended {
+			continue
+		}
+		if g.RootPID != 0 && byPID[g.RootPID] != nil {
+			g.Ended = false
+			continue
+		}
+		s.ended[key] = true
+		if !prev[key] || len(g.Procs) == 0 {
+			g.Ended = false
+			continue
+		}
+		g.Status = "ended"
+		if r, ok := s.byName[g.Agent].(harness.Resumer); ok {
+			g.Resume = r.ResumeCommand(g.ID)
+		}
+		for _, p := range g.Procs {
+			p.Listen = proc.ListenPorts(p.PID)
 		}
 	}
 }

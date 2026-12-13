@@ -280,3 +280,59 @@ func TestCriticalPausesLargestWhenNothingGrows(t *testing.T) {
 		t.Fatalf("paused %v, want the tool run rooted at 101", act.paused)
 	}
 }
+
+// withLeftover adds an ended chat whose agent is gone: a dev server
+// (300 → 301) holding mem, idle and not growing.
+func withLeftover(s *monitor.Snapshot, mem uint64) *monitor.Snapshot {
+	start := t0.Add(-time.Hour)
+	s.Groups = append(s.Groups, &monitor.Group{
+		Key: "claude:s2", Agent: "claude", Kind: monitor.KindChat, ID: "s2", Title: "ended chat", Ended: true,
+		Procs: []*monitor.Proc{
+			{PID: 300, PPID: 1, Depth: 0, Name: "npm", Start: start, Usage: proc.Usage{Mem: 40 << 20}},
+			{PID: 301, PPID: 300, Depth: 1, Name: "node", Start: start, Usage: proc.Usage{Mem: mem}},
+		},
+	})
+	return s
+}
+
+// TestLeftoversGoFirst: at high memory the guardian pauses a sizeable
+// leftover of an ended chat, though it isn't growing, before touching the
+// live chat's growing build.
+func TestLeftoversGoFirst(t *testing.T) {
+	act := &fakeActuator{protected: map[int]bool{}}
+	g := New(DefaultPolicy(), act, nil)
+	g.Act = true
+	mem := uint64(1 << 30)
+	for s := 0; s < 30 && len(act.paused)+len(act.deprioritized) == 0; s++ {
+		g.Observe(withLeftover(snapshot(s, 10, mem, 100), 600<<20))
+		mem += 50 << 20
+	}
+	if len(act.deprioritized) != 0 || len(act.paused) != 2 || act.paused[0] != 300 || act.paused[1] != 301 {
+		t.Fatalf("paused %v, deprioritized %v", act.paused, act.deprioritized)
+	}
+	iv := g.Interventions()
+	if len(iv) != 1 || !strings.Contains(iv[0].Reason, "ended chat") {
+		t.Fatalf("interventions %+v", iv)
+	}
+}
+
+// TestSmallLeftoversAreLeftAlone: a leftover under MinLeftoverMem doesn't
+// jump the queue; the growing build is handled as usual.
+func TestSmallLeftoversAreLeftAlone(t *testing.T) {
+	act := &fakeActuator{protected: map[int]bool{}}
+	g := New(DefaultPolicy(), act, nil)
+	g.Act = true
+	mem := uint64(1 << 30)
+	for s := 0; s < 30 && len(act.paused)+len(act.deprioritized) == 0; s++ {
+		g.Observe(withLeftover(snapshot(s, 10, mem, 100), 10<<20))
+		mem += 50 << 20
+	}
+	for _, pid := range append(act.paused, act.deprioritized...) {
+		if pid == 300 || pid == 301 {
+			t.Fatalf("acted on a small leftover: paused %v, deprioritized %v", act.paused, act.deprioritized)
+		}
+	}
+	if len(act.deprioritized) == 0 {
+		t.Fatal("didn't handle the growing build")
+	}
+}
