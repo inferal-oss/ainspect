@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/inferal-oss/ainspect/internal/arm"
 	"github.com/inferal-oss/ainspect/internal/control"
 	"github.com/inferal-oss/ainspect/internal/guardian"
 	"github.com/inferal-oss/ainspect/internal/jump"
@@ -72,6 +73,7 @@ type model struct {
 	sched     bool     // scheduling columns instead of I/O
 	byProject bool     // group chats under their projects
 	helpView  bool     // the key reference replaces chats and processes
+	quitAsk   bool     // asking whether to undo interventions before quitting
 	pins      map[pinKey]bool
 	prompt    *prompt // a one-line question in the footer (Linux CPU list)
 	guard     *guardian.Guardian
@@ -130,6 +132,7 @@ func Run(ctx context.Context, opts Options) error {
 		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
 	}
 	m.byProject = opts.Projects
+	m.guard.Peer = arm.NewPeer()
 	if opts.Guardian {
 		m.guard.SetAct(true)
 	}
@@ -269,6 +272,19 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.quitAsk {
+		switch k {
+		case "r", "R":
+			n := len(m.guard.RestoreAll("ainspect quit"))
+			m.notify(msgOK, fmt.Sprintf("Restored %d interventions", n), "")
+			return m, tea.Quit
+		case "k", "K", "q", "ctrl+c":
+			return m, tea.Quit
+		default:
+			m.quitAsk = false
+		}
+		return m, nil
+	}
 	if m.helpView {
 		switch k {
 		case "?", "esc":
@@ -292,6 +308,11 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k {
 	case "q", "ctrl+c":
+		if len(m.guard.Interventions()) > 0 {
+			// Quitting stops the guardian; ask what to do with what it did.
+			m.quitAsk = true
+			return m, nil
+		}
 		return m, tea.Quit
 	case "G":
 		on := !m.guard.Act

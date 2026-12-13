@@ -1,6 +1,7 @@
 package guardian
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,21 +18,33 @@ type fakeActuator struct {
 	restored                       []control.Prior
 	protected                      map[int]bool
 	notes                          int
+	failPause                      bool
 }
 
-func (f *fakeActuator) Pause(pids []int) (int, error) {
-	f.paused = append(f.paused, pids...)
-	return len(pids), nil
+func pidsOf(refs []ProcRef) []int {
+	out := make([]int, len(refs))
+	for i, r := range refs {
+		out[i] = r.PID
+	}
+	return out
 }
-func (f *fakeActuator) Resume(pids []int) (int, error) {
-	f.resumed = append(f.resumed, pids...)
-	return len(pids), nil
+
+func (f *fakeActuator) Pause(refs []ProcRef) (int, error) {
+	if f.failPause {
+		return 0, errors.New("operation not permitted")
+	}
+	f.paused = append(f.paused, pidsOf(refs)...)
+	return len(refs), nil
 }
-func (f *fakeActuator) Deprioritize(pids []int) ([]control.Prior, error) {
-	f.deprioritized = append(f.deprioritized, pids...)
-	out := make([]control.Prior, len(pids))
-	for i, p := range pids {
-		out[i] = control.Prior{PID: p}
+func (f *fakeActuator) Resume(refs []ProcRef) (int, error) {
+	f.resumed = append(f.resumed, pidsOf(refs)...)
+	return len(refs), nil
+}
+func (f *fakeActuator) Deprioritize(refs []ProcRef) ([]control.Prior, error) {
+	f.deprioritized = append(f.deprioritized, pidsOf(refs)...)
+	out := make([]control.Prior, len(refs))
+	for i, r := range refs {
+		out[i] = control.Prior{PID: r.PID}
 	}
 	return out, nil
 }
@@ -40,6 +53,7 @@ func (f *fakeActuator) Restore(p []control.Prior) error {
 	return nil
 }
 func (f *fakeActuator) Protected() map[int]bool { return f.protected }
+func (f *fakeActuator) Alive(ProcRef) bool      { return true }
 func (f *fakeActuator) Notify(string, string)   { f.notes++ }
 
 var t0 = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
@@ -56,7 +70,7 @@ func snapshot(sec int, freePct float64, rustcMem uint64, cpu float64) *monitor.S
 		Time:      t0.Add(time.Duration(sec) * time.Second),
 		NumCPU:    8,
 		SysCPUPct: cpu / 8,
-		Pressure:  sys.Pressure{FreePct: freePct},
+		Pressure:  sys.Pressure{FreePct: freePct, Known: true},
 		Groups: []*monitor.Group{{
 			Key: "claude:s1", Agent: "claude", Kind: monitor.KindChat, ID: "s1", Title: "chat", RootPID: 100, RootIsAgent: true,
 			CPUPct: cpu,
@@ -117,7 +131,7 @@ func TestEscalatesThenRestores(t *testing.T) {
 		t.Fatalf("log replay found %d interventions", len(g2.Interventions()))
 	}
 
-	if _, err := g.Restore(ivs[0].ID, func(ProcRef) bool { return true }); err != nil {
+	if _, err := g.Restore(ivs[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	if len(act.resumed) != 2 || len(g.Interventions()) != 0 {
@@ -212,7 +226,7 @@ func TestNamesOffendersAndExplainsInaction(t *testing.T) {
 			mem += 1 << 30
 		}
 		// ...then recovers.
-		for s := 12; s < 30; s++ {
+		for s := 12; s < 90; s++ { // recovery takes a minute of ok memory
 			snap := snapshot(s, 80, 1<<30, 50)
 			snap.Others = []*monitor.Proc{chrome(2 << 30)}
 			events = append(events, g.Observe(snap)...)

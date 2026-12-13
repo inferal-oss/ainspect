@@ -28,4 +28,7 @@ type Pressure struct {
 	FreePct float64
 	// SwapUsed and SwapTotal are in bytes.
 	SwapUsed, SwapTotal uint64
+	// Known is set when the reading succeeded; an unknown reading must
+	// never be mistaken for memory running out.
+	Known bool
 }

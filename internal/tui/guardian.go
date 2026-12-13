@@ -9,6 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/inferal-oss/ainspect/internal/arm"
 	"github.com/inferal-oss/ainspect/internal/format"
 	"github.com/inferal-oss/ainspect/internal/guardian"
 	"github.com/inferal-oss/ainspect/internal/sys"
@@ -153,11 +154,10 @@ func (m *model) guardKey(k string) bool {
 			m.restore(ivs[m.ivSel])
 		}
 	case "R":
-		alive := guardian.Alive()
 		n := 0
 		var errs []string
 		for _, iv := range ivs {
-			if _, err := m.guard.Restore(iv.ID, alive); err != nil {
+			if _, err := m.guard.Restore(iv.ID); err != nil {
 				errs = append(errs, err.Error())
 			}
 			n++
@@ -175,7 +175,7 @@ func (m *model) guardKey(k string) bool {
 }
 
 func (m *model) restore(iv *guardian.Intervention) {
-	e, err := m.guard.Restore(iv.ID, guardian.Alive())
+	e, err := m.guard.Restore(iv.ID)
 	if err != nil {
 		m.setStatus(e.Message+": "+err.Error(), true)
 		return
@@ -196,6 +196,9 @@ func (m *model) guardianPanel(w, y0, h int) string {
 	}
 	body = append(body, styleText.Render("guardian ")+mode)
 	body = append(body, styleText.Render("memory ")+levelFg(st.Level).Render(st.Level.String())+styleDim.Render(" · "+st.Reason))
+	if line := m.armLine(); line != "" {
+		body = append(body, line)
+	}
 	for i, o := range st.Offenders {
 		label := "  top memory  "
 		if i > 0 {
@@ -402,4 +405,29 @@ func eventMark(e guardian.Event) string {
 		return eventStyle(e).Render("▲")
 	}
 	return ""
+}
+
+// armLine describes ARM's host guardian, when ARM is installed, and how the
+// two guardians share the work.
+func (m *model) armLine() string {
+	p, ok := m.guard.Peer.(*arm.Peer)
+	if !ok {
+		return ""
+	}
+	g, found := p.Status()
+	if !found {
+		return ""
+	}
+	label := styleText.Render("ARM    ")
+	switch {
+	case g.Mode == "off":
+		return label + styleDim.Render("guardian off")
+	case !g.Running:
+		return label + lipgloss.NewStyle().Foreground(colWarn).Render("guardian "+g.Mode+", but ARM's backend isn't running") +
+			styleDim.Render(" · ainspect's guardian is the only one acting")
+	case g.Acting():
+		return label + lipgloss.NewStyle().Foreground(colOK).Render("guardian acting ("+g.Role+")") +
+			styleDim.Render(" · ainspect leaves the processes ARM acts on, and pressure notifications, to it")
+	}
+	return label + styleDim.Render("guardian "+g.Mode+" (not acting)")
 }

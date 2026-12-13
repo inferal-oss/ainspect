@@ -77,6 +77,7 @@ func ReadPressure() (Pressure, error) {
 		return p, err
 	}
 	p.FreePct = float64(free)
+	p.Known = true
 	// struct xsw_usage { u_int64_t total, avail, used; u_int32_t pagesize; boolean_t encrypted; }
 	if b, err := unix.SysctlRaw("vm.swapusage"); err == nil && len(b) >= 24 {
 		p.SwapTotal = binary.LittleEndian.Uint64(b[0:8])

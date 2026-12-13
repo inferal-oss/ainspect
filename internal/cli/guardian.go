@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/inferal-oss/ainspect/internal/arm"
 	"github.com/inferal-oss/ainspect/internal/guardian"
 	"github.com/inferal-oss/ainspect/internal/monitor"
 )
@@ -16,6 +17,7 @@ func guardianCmd() *cobra.Command {
 	var (
 		interval time.Duration
 		watch    bool
+		keep     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "guardian",
@@ -31,12 +33,19 @@ steps in on the agent tool runs responsible:
 Only processes spawned by chats are touched; agents themselves, desktop apps
 and ainspect's own terminal are never. Every step is logged (see "guardian
 log") and can be undone with "guardian restore" or from "ainspect top" (l).
+After memory has been ok for a minute, paused runs are resumed and
+priorities restored, except a run paused a second time. When this command
+stops, it restores what it did (--keep-on-exit to leave it).
+
+If ARM's host guardian (getarm.org) is running and acting, ainspect leaves
+the processes it acts on, and pressure notifications, to it.
 
 Deprioritizing uses macOS's background policy, which throttles CPU and I/O
 and is fully reversible. On Linux it renices to 19, which only root can undo.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			log := guardian.OpenLog(guardian.DefaultLogPath())
 			g := guardian.New(guardian.DefaultPolicy(), guardian.System{}, log)
+			g.Peer = arm.NewPeer()
 			printEvent(g.SetAct(!watch))
 			fmt.Fprintln(os.Stderr, "logging to", log.Path())
 			s := monitor.NewSampler()
@@ -54,6 +63,13 @@ and is fully reversible. On Linux it renices to 19, which only root can undo.`,
 				}
 				select {
 				case <-cmd.Context().Done():
+					// Like ARM, undo what we did when we stop: nobody is
+					// watching over it any more.
+					if !keep {
+						for _, e := range g.RestoreAll("guardian stopped") {
+							printEvent(e)
+						}
+					}
 					return nil
 				case <-t.C:
 				}
@@ -62,6 +78,7 @@ and is fully reversible. On Linux it renices to 19, which only root can undo.`,
 	}
 	cmd.Flags().DurationVarP(&interval, "interval", "i", time.Second, "sampling interval")
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "assess and log only; never act or notify")
+	cmd.Flags().BoolVar(&keep, "keep-on-exit", false, "leave paused and deprioritized runs as they are when stopping")
 	cmd.AddCommand(guardianLogCmd(), guardianRestoreCmd())
 	return cmd
 }
@@ -109,13 +126,12 @@ func guardianRestoreCmd() *cobra.Command {
 			}
 			log := guardian.OpenLog(guardian.DefaultLogPath())
 			g := guardian.New(guardian.DefaultPolicy(), guardian.System{}, log)
-			alive := guardian.Alive()
 			restored := 0
 			for _, iv := range g.Interventions() {
 				if !all && !matchesIntervention(iv, args) {
 					continue
 				}
-				e, err := g.Restore(iv.ID, alive)
+				e, err := g.Restore(iv.ID)
 				printEvent(e)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, "  error:", err)

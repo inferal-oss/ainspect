@@ -165,6 +165,20 @@ red as things get worse.
   running ainspect are never touched.
 - Every alert names the processes driving memory, agent or not, and when the
   guardian doesn't act it says why.
+- Once memory has been back to normal for a minute, it resumes what it paused
+  and restores what it deprioritized. A run that blows up again after being
+  resumed stays paused until you decide.
+- It never acts on unknown readings, records only processes it stopped itself
+  (a job you paused stays yours), re-checks each process's identity right
+  before signalling it, journals each action before taking it, and takes at
+  most 12 actions an hour.
+- Quitting `ainspect top` while interventions are in effect asks whether to
+  restore them. The headless `ainspect guardian` restores them when it stops
+  (`--keep-on-exit` to leave them).
+- Running alongside [ARM](https://getarm.org)'s host guardian: when ARM's
+  backend is running with its guardian acting, ainspect leaves the processes
+  ARM is acting on, and pressure notifications, to it, and keeps to agent tool
+  runs ARM hasn't taken on. It only reads ARM's configuration and journal.
 - Everything goes to `~/Library/Logs/ainspect/guardian.jsonl`
   (`$XDG_STATE_HOME/ainspect/` on Linux) and can be undone from the guardian
   view or with `ainspect guardian restore`.

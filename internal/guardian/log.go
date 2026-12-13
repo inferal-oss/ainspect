@@ -113,7 +113,7 @@ func (l *Log) replayLocked(keep int) ([]Event, []*Intervention, error) {
 			}
 			active[e.Intervention.ID] = e.Intervention
 			order = append(order, e.Intervention.ID)
-		case EventRestore, EventEnded:
+		case EventRestore, EventEnded, EventError:
 			delete(active, e.Intervention.ID)
 		}
 	}

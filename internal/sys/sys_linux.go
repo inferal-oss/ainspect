@@ -81,6 +81,7 @@ func ReadPressure() (Pressure, error) {
 	}
 	if t := vals["MemTotal"]; t > 0 {
 		p.FreePct = 100 * float64(vals["MemAvailable"]) / float64(t)
+		p.Known = true
 	}
 	p.SwapTotal = vals["SwapTotal"]
 	p.SwapUsed = vals["SwapTotal"] - vals["SwapFree"]

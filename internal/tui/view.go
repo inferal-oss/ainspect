@@ -564,6 +564,14 @@ func (m *model) detailPanel(w, y0, h int) string {
 }
 
 func (m *model) footer(w int) string {
+	if m.quitAsk {
+		n := len(m.guard.Interventions())
+		q := lipgloss.NewStyle().Foreground(theme.GuardHigh).Bold(true).Render(fmt.Sprintf(" %d guardian interventions are in effect.", n))
+		return fit(q+styleDim.Render(" Quitting stops the guardian. ")+
+			styleKey.Render("r")+styleDim.Render(" restore all & quit  ")+
+			styleKey.Render("k")+styleDim.Render(" keep & quit  ")+
+			styleKey.Render("esc")+styleDim.Render(" cancel"), w)
+	}
 	if m.prompt != nil {
 		return fit(" "+styleKey.Render(m.prompt.label)+m.prompt.value+"▏ "+styleDim.Render("enter apply · esc cancel"), w)
 	}

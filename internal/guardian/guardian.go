@@ -55,6 +55,15 @@ type Policy struct {
 	// growing, the largest tool run is paused anyway so the system can
 	// page it out without it thrashing back in.
 	MinPauseMem uint64
+
+	// Recover is how long memory must stay ok before an episode closes and
+	// the guardian resumes what it paused and restores what it lowered.
+	Recover time.Duration
+	// Budget is the most pauses and deprioritizations per hour.
+	Budget int
+	// StickyFor: a run paused again within this long of being resumed
+	// automatically stays paused until the user restores it.
+	StickyFor time.Duration
 }
 
 // DefaultPolicy is tuned to act while the machine is still responsive.
@@ -70,6 +79,10 @@ func DefaultPolicy() Policy {
 		MinCPU:    100,
 
 		MinPauseMem: 2 << 30,
+
+		Recover:   time.Minute,
+		Budget:    12,
+		StickyFor: 30 * time.Minute,
 	}
 }
 
@@ -95,6 +108,9 @@ type Intervention struct {
 	Reason    string          `json:"reason"`
 	Procs     []ProcRef       `json:"procs"`
 	Priors    []control.Prior `json:"priors,omitempty"`
+	// Sticky interventions are not undone automatically when pressure
+	// recovers: the run was already resumed once and paused again.
+	Sticky bool `json:"sticky,omitempty"`
 }
 
 // Event kinds.
@@ -133,16 +149,34 @@ type Status struct {
 	Reason   string
 	// Offenders are the processes driving memory, largest growth first.
 	Offenders []Offender
+	// Unknown is set when memory pressure couldn't be read: the guardian
+	// never acts on unknown evidence.
+	Unknown bool
+	// Peer describes another guardian on this machine, if one is acting.
+	Peer string
 }
 
 // Actuator performs the guardian's actions. control provides the real one.
+// Process arguments carry start times: an implementation must revalidate
+// them immediately before acting, so a reused PID is never signalled.
 type Actuator interface {
-	Pause(pids []int) (int, error)
-	Resume(pids []int) (int, error)
-	Deprioritize(pids []int) ([]control.Prior, error)
+	Pause(procs []ProcRef) (int, error)
+	Resume(procs []ProcRef) (int, error)
+	Deprioritize(procs []ProcRef) ([]control.Prior, error)
 	Restore(priors []control.Prior) error
 	Protected() map[int]bool
+	Alive(ProcRef) bool
 	Notify(title, body string)
+}
+
+// Peer is another guardian on this machine, such as ARM's host guardian.
+// ainspect leaves the processes it acts on to it, and leaves level
+// notifications to it while it is acting.
+type Peer interface {
+	// State names the peer and says whether it is acting right now.
+	State() (name string, acting bool)
+	// Claimed lists the PIDs the peer is acting on.
+	Claimed() map[int]bool
 }
 
 type point struct {
@@ -157,6 +191,9 @@ type Guardian struct {
 	// guardian still assesses (and logs level changes) but never acts.
 	Act bool
 
+	// Peer, if set, is another guardian to coordinate with.
+	Peer Peer
+
 	act Actuator
 	log *Log
 
@@ -170,6 +207,9 @@ type Guardian struct {
 	events      []Event
 	quiet       string // last "not acting" reason logged this episode
 	episode     *episode
+	okSince     time.Time             // when memory last returned to ok
+	applied     []time.Time           // actions in the last hour, for the budget
+	resumed     map[ProcRef]time.Time // runs resumed automatically, by root
 }
 
 const maxEvents = 500
@@ -178,12 +218,13 @@ const maxEvents = 500
 // interventions are loaded from it.
 func New(policy Policy, act Actuator, log *Log) *Guardian {
 	g := &Guardian{
-		Policy: policy,
-		act:    act,
-		log:    log,
-		mem:    map[ProcRef][]point{},
-		active: map[string]*Intervention{},
-		exempt: map[ProcRef]time.Time{},
+		Policy:  policy,
+		act:     act,
+		log:     log,
+		mem:     map[ProcRef][]point{},
+		active:  map[string]*Intervention{},
+		exempt:  map[ProcRef]time.Time{},
+		resumed: map[ProcRef]time.Time{},
 	}
 	if log != nil {
 		events, active, _ := log.Replay(maxEvents)
@@ -249,6 +290,12 @@ func (g *Guardian) Observe(snap *monitor.Snapshot) []Event {
 	prev := g.status.Level
 	g.status = g.assess(snap)
 	g.status.Offenders = g.offenders(snap)
+	peerActing := false
+	if g.Peer != nil {
+		if name, acting := g.Peer.State(); acting {
+			g.status.Peer, peerActing = name, true
+		}
+	}
 	st := g.status
 	if st.Level != prev {
 		msg := fmt.Sprintf("memory %s: %s", st.Level, st.Reason)
@@ -260,7 +307,8 @@ func (g *Guardian) Observe(snap *monitor.Snapshot) []Event {
 			}
 		}
 		out = append(out, g.emit(Event{Time: now, Kind: EventLevel, Level: st.Level.String(), Message: msg, Offenders: offs}))
-		if st.Level > prev && st.Level >= LevelElevated && g.Act {
+		// While a peer guardian acts it notifies about pressure itself.
+		if st.Level > prev && st.Level >= LevelElevated && g.Act && !peerActing {
 			body := st.Reason
 			if len(st.Offenders) > 0 {
 				body = "Top: " + st.Offenders[0].String() + " — " + st.Reason
@@ -274,13 +322,16 @@ func (g *Guardian) Observe(snap *monitor.Snapshot) []Event {
 	out = append(out, g.trackEpisode(now, prev)...)
 
 	acted := false
-	if g.Act && now.Sub(g.lastAction) >= g.Policy.Cooldown {
+	if g.Act && !st.Unknown && now.Sub(g.lastAction) >= g.Policy.Cooldown && g.budgetLeft(now) > 0 {
 		if e, ok := g.intervene(snap); ok {
 			g.lastAction = now
 			out = append(out, e)
 			acted = e.Kind == EventPause || e.Kind == EventDeprioritize
-			if acted && g.episode != nil {
-				g.episode.actions = append(g.episode.actions, e.Message)
+			if acted {
+				g.applied = append(g.applied, now)
+				if g.episode != nil {
+					g.episode.actions = append(g.episode.actions, e.Message)
+				}
 			}
 		}
 	}
@@ -305,16 +356,30 @@ type episode struct {
 func (g *Guardian) trackEpisode(now time.Time, prev Level) []Event {
 	st := g.status
 	switch {
+	case st.Unknown:
+		return nil // unknown evidence neither escalates nor recovers
 	case st.Level >= LevelElevated && g.episode == nil:
+		g.okSince = time.Time{}
 		g.episode = &episode{start: now, peak: st.Level, offenders: st.Offenders, free: []float64{st.FreePct}}
 	case st.Level >= LevelElevated:
+		g.okSince = time.Time{}
 		g.episode.free = append(g.episode.free, st.FreePct)
 		if st.Level > g.episode.peak {
 			g.episode.peak, g.episode.offenders = st.Level, st.Offenders
 		}
 	case st.Level == LevelOK && g.episode != nil:
+		// Close only after memory stays ok for Recover, so a brief dip
+		// doesn't resume what was paused.
+		g.episode.free = append(g.episode.free, st.FreePct)
+		if g.okSince.IsZero() {
+			g.okSince = now
+		}
+		if now.Sub(g.okSince) < g.Policy.Recover {
+			return nil
+		}
 		ep := g.episode
 		g.episode = nil
+		undone := g.undoEpisode(ep, now)
 		hist := downsampleMin(append(ep.free, st.FreePct), historyPoints)
 		msg := fmt.Sprintf("memory back to ok after %s (peak %s; free memory %s, low %.0f%%)",
 			roundDur(now.Sub(ep.start)), ep.peak, Sparkline(hist), minOf(hist))
@@ -322,6 +387,9 @@ func (g *Guardian) trackEpisode(now time.Time, prev Level) []Event {
 			msg += "; guardian " + strings.Join(ep.actions, "; ")
 		} else {
 			msg += "; guardian took no action"
+		}
+		if len(undone) > 0 {
+			msg += "; now " + strings.Join(undone, "; ")
 		}
 		if s := offenderSummary(ep.offenders); s != "" {
 			msg += " — at peak, " + s
@@ -340,8 +408,12 @@ func (g *Guardian) explainQuiet(snap *monitor.Snapshot) (Event, bool) {
 	switch {
 	case !g.Act:
 		reason = "guardian is off (watching only); press G in top to let it act"
+	case g.budgetLeft(snap.Time) <= 0:
+		reason = fmt.Sprintf("the hourly action budget (%d) is used up", g.Policy.Budget)
 	case len(st.Offenders) > 0 && st.Offenders[0].Kind != monitor.KindChat:
 		reason = "the top grower is not an agent tool run, which the guardian never touches: " + st.Offenders[0].String()
+	case len(g.candidates(snap)) == 0 && st.Peer != "":
+		reason = st.Peer + " is acting; the agent tool runs it hasn't taken on are protected, exempt or already paused"
 	case len(g.candidates(snap)) == 0:
 		reason = "no agent tool run it may act on (agents themselves, desktop apps, exempted and already paused runs are left alone)"
 	default:
@@ -435,6 +507,10 @@ func (g *Guardian) assess(snap *monitor.Snapshot) Status {
 	p := g.Policy
 	pr := snap.Pressure
 	st := Status{FreePct: pr.FreePct, Kernel: pr.Level, SwapUsed: pr.SwapUsed}
+	if !pr.Known {
+		st.Unknown, st.Level, st.Reason = true, g.status.Level, "memory pressure unknown (couldn't be read)"
+		return st
+	}
 	if slope := slopePerSec(g.free); slope < 0 && len(g.free) >= 3 &&
 		g.free[len(g.free)-1].t.Sub(g.free[0].t) >= 3*time.Second {
 		st.ETA = time.Duration(max(pr.FreePct-p.FloorFree, 0) / -slope * float64(time.Second))
@@ -522,13 +598,18 @@ func (g *Guardian) candidates(snap *monitor.Snapshot) []*candidate {
 			cur.cpu += p.CPUPct
 		}
 	}
-	// Drop subtrees we must not or need not touch.
+	// Drop subtrees we must not or need not touch, including those a peer
+	// guardian is already acting on.
+	var claimed map[int]bool
+	if g.Peer != nil {
+		claimed = g.Peer.Claimed()
+	}
 	keep := out[:0]
 	for _, c := range out {
 		ok := !protected[c.root.PID] && !c.root.Stopped
 		for _, p := range c.procs {
 			r := refOf(p)
-			if _, ex := g.exempt[r]; ex || protected[p.PID] || g.InterventionFor(p) != nil && g.InterventionFor(p).Action == "pause" {
+			if _, ex := g.exempt[r]; ex || protected[p.PID] || claimed[p.PID] || g.InterventionFor(p) != nil && g.InterventionFor(p).Action == "pause" {
 				ok = false
 				break
 			}
@@ -603,12 +684,15 @@ func (g *Guardian) newIntervention(snap *monitor.Snapshot, c *candidate, action,
 	return iv
 }
 
-func (g *Guardian) pids(c *candidate) []int {
-	out := make([]int, len(c.procs))
-	for i, p := range c.procs {
-		out[i] = p.PID
+func (g *Guardian) budgetLeft(now time.Time) int {
+	keep := g.applied[:0]
+	for _, t := range g.applied {
+		if now.Sub(t) < time.Hour {
+			keep = append(keep, t)
+		}
 	}
-	return out
+	g.applied = keep
+	return g.Policy.Budget - len(keep)
 }
 
 func (g *Guardian) pause(snap *monitor.Snapshot, c *candidate, reason string) Event {
@@ -617,53 +701,135 @@ func (g *Guardian) pause(snap *monitor.Snapshot, c *candidate, reason string) Ev
 		delete(g.active, prev.ID)
 	}
 	iv := g.newIntervention(snap, c, "pause", reason)
-	n, err := g.act.Pause(g.pids(c))
-	msg := fmt.Sprintf("paused %s (pid %d, %d procs, %s, +%s/s) in %q", c.root.Name, c.root.PID, n,
+	// A process its owner already stopped stays theirs: it isn't recorded,
+	// so resuming the run never resumes a job the user paused.
+	iv.Procs = iv.Procs[:0]
+	for _, p := range c.procs {
+		if !p.Stopped {
+			iv.Procs = append(iv.Procs, refOf(p))
+		}
+	}
+	msg := fmt.Sprintf("paused %s (pid %d, %d procs, %s, +%s/s) in %q", c.root.Name, c.root.PID, len(iv.Procs),
 		format.Bytes(float64(c.mem)), format.Bytes(c.growth), c.group.Title)
-	return g.record(snap, EventPause, iv, msg, err)
+	if t, ok := g.resumed[iv.Target]; ok && snap.Time.Sub(t) < g.Policy.StickyFor {
+		iv.Sticky = true
+		msg += "; it was resumed once already, so it stays paused until you restore it"
+	}
+	return g.apply(snap, EventPause, iv, msg, func() error {
+		_, err := g.act.Pause(iv.Procs)
+		return err
+	})
 }
 
 func (g *Guardian) deprioritize(snap *monitor.Snapshot, c *candidate, reason string) Event {
 	iv := g.newIntervention(snap, c, "deprioritize", reason)
-	priors, err := g.act.Deprioritize(g.pids(c))
-	iv.Priors = priors
 	msg := fmt.Sprintf("deprioritized %s (pid %d, %d procs, %.0f%% cpu, +%s/s) in %q", c.root.Name, c.root.PID,
-		len(priors), c.cpu, format.Bytes(c.growth), c.group.Title)
-	return g.record(snap, EventDeprioritize, iv, msg, err)
+		len(iv.Procs), c.cpu, format.Bytes(c.growth), c.group.Title)
+	return g.apply(snap, EventDeprioritize, iv, msg, func() error {
+		priors, err := g.act.Deprioritize(iv.Procs)
+		iv.Priors = priors
+		return err
+	})
 }
 
-func (g *Guardian) record(snap *monitor.Snapshot, kind string, iv *Intervention, msg string, err error) Event {
+// apply journals an intervention before acting, so a crash between the
+// two can't leave processes paused with no record to undo them; a failed
+// action is journaled as an error, which closes it.
+func (g *Guardian) apply(snap *monitor.Snapshot, kind string, iv *Intervention, msg string, act func() error) Event {
 	e := Event{Time: snap.Time, Kind: kind, Level: g.status.Level.String(), Message: msg, Intervention: iv}
-	if err != nil {
-		e.Err = err.Error()
-	}
 	g.active[iv.ID] = iv
+	e = g.emit(e)
+	if err := act(); err != nil {
+		if kind == EventDeprioritize && len(iv.Priors) > 0 {
+			e.Err = err.Error() // partly applied: keep it, to restore later
+		} else {
+			delete(g.active, iv.ID)
+			return g.emit(Event{Time: snap.Time, Kind: EventError, Intervention: iv, Err: err.Error(),
+				Message: fmt.Sprintf("could not %s %s (pid %d)", kind, iv.Name, iv.Target.PID)})
+		}
+	}
+	if kind == EventDeprioritize && g.log != nil {
+		// Record the priors deprioritizing returned, for an exact restore.
+		_ = g.log.Append(Event{Time: snap.Time, Kind: kind, Level: e.Level, Message: msg + " (priorities recorded)", Intervention: iv})
+	}
 	g.act.Notify("ainspect guardian", msg+" — "+iv.Reason)
-	return g.emit(e)
+	return e
 }
 
 // Restore undoes one intervention and exempts its processes for ExemptFor.
 // alive reports whether a process instance still exists; restoring skips
 // PIDs that have since been reused.
-func (g *Guardian) Restore(id string, alive func(ProcRef) bool) (Event, error) {
+func (g *Guardian) Restore(id string) (Event, error) {
+	e, err := g.undo(id, true)
+	if err == nil || e.Kind != "" {
+		until := time.Now().Add(g.Policy.ExemptFor)
+		if iv := e.Intervention; iv != nil {
+			for _, r := range iv.Procs {
+				g.exempt[r] = until
+			}
+		}
+	}
+	return e, err
+}
+
+// RestoreAll undoes every active intervention, e.g. when the guardian
+// shuts down. Restored processes are not exempted.
+func (g *Guardian) RestoreAll(reason string) []Event {
+	var out []Event
+	for _, iv := range g.Interventions() {
+		e, _ := g.undo(iv.ID, false)
+		e.Message += " (" + reason + ")"
+		out = append(out, e)
+	}
+	return out
+}
+
+// undoEpisode resumes and restores what the guardian did during an episode
+// that has now recovered, except sticky pauses. It returns what it undid.
+func (g *Guardian) undoEpisode(ep *episode, now time.Time) []string {
+	var done []string
+	for _, iv := range g.Interventions() {
+		if iv.Since.Before(ep.start) || iv.Sticky {
+			continue
+		}
+		e, err := g.undo(iv.ID, false)
+		if err != nil && e.Kind == "" {
+			continue
+		}
+		if iv.Action == "pause" {
+			g.resumed[iv.Target] = now
+			done = append(done, fmt.Sprintf("resumed %s (pid %d)", iv.Name, iv.Target.PID))
+		} else {
+			done = append(done, fmt.Sprintf("restored priority of %s (pid %d)", iv.Name, iv.Target.PID))
+		}
+	}
+	for r, t := range g.resumed {
+		if now.Sub(t) > g.Policy.StickyFor {
+			delete(g.resumed, r)
+		}
+	}
+	return done
+}
+
+func (g *Guardian) undo(id string, byUser bool) (Event, error) {
 	iv := g.active[id]
 	if iv == nil {
 		return Event{}, fmt.Errorf("no active intervention %q", id)
 	}
-	var pids []int
+	var refs []ProcRef
 	for _, r := range iv.Procs {
-		if alive(r) {
-			pids = append(pids, r.PID)
+		if g.act.Alive(r) {
+			refs = append(refs, r)
 		}
 	}
 	var err error
 	switch iv.Action {
 	case "pause":
-		_, err = g.act.Resume(pids)
+		_, err = g.act.Resume(refs)
 	case "deprioritize":
 		live := map[int]bool{}
-		for _, p := range pids {
-			live[p] = true
+		for _, r := range refs {
+			live[r.PID] = true
 		}
 		var priors []control.Prior
 		for _, p := range iv.Priors {
@@ -674,12 +840,17 @@ func (g *Guardian) Restore(id string, alive func(ProcRef) bool) (Event, error) {
 		err = g.act.Restore(priors)
 	}
 	delete(g.active, id)
-	until := time.Now().Add(g.Policy.ExemptFor)
-	for _, r := range iv.Procs {
-		g.exempt[r] = until
+	verb := "restored"
+	if iv.Action == "pause" {
+		verb = "resumed"
 	}
-	e := Event{Kind: EventRestore, Intervention: iv,
-		Message: fmt.Sprintf("restored %s (pid %d) in %q; left alone for %s", iv.Name, iv.Target.PID, iv.ChatTitle, roundDur(g.Policy.ExemptFor))}
+	msg := fmt.Sprintf("%s %s (pid %d) in %q", verb, iv.Name, iv.Target.PID, iv.ChatTitle)
+	if byUser {
+		msg += "; left alone for " + roundDur(g.Policy.ExemptFor)
+	} else {
+		msg += " automatically"
+	}
+	e := Event{Kind: EventRestore, Intervention: iv, Message: msg}
 	if err != nil {
 		e.Err = err.Error()
 	}

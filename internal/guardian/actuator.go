@@ -14,11 +14,29 @@ import (
 // notifications.
 type System struct{}
 
-func (System) Pause(pids []int) (int, error)                    { return control.Pause(pids) }
-func (System) Resume(pids []int) (int, error)                   { return control.Resume(pids) }
-func (System) Deprioritize(pids []int) ([]control.Prior, error) { return control.Deprioritize(pids) }
-func (System) Restore(priors []control.Prior) error             { return control.Restore(priors) }
-func (System) Protected() map[int]bool                          { return control.ProtectedPIDs() }
+func (System) Pause(procs []ProcRef) (int, error)  { return control.Pause(revalidate(procs)) }
+func (System) Resume(procs []ProcRef) (int, error) { return control.Resume(revalidate(procs)) }
+func (System) Deprioritize(procs []ProcRef) ([]control.Prior, error) {
+	return control.Deprioritize(revalidate(procs))
+}
+func (System) Restore(priors []control.Prior) error { return control.Restore(priors) }
+func (System) Protected() map[int]bool              { return control.ProtectedPIDs() }
+func (System) Alive(r ProcRef) bool                 { return Alive()(r) }
+
+// revalidate keeps only processes that are still the same instance (PID
+// and start time) right before acting, so a PID reused since the snapshot
+// is never signalled. macOS has no process descriptors to close the
+// remaining window entirely.
+func revalidate(procs []ProcRef) []int {
+	alive := Alive()
+	out := make([]int, 0, len(procs))
+	for _, r := range procs {
+		if alive(r) {
+			out = append(out, r.PID)
+		}
+	}
+	return out
+}
 
 // Notify posts a desktop notification without blocking the caller.
 func (System) Notify(title, body string) {
