@@ -1,0 +1,47 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/yrashk/ainspect/internal/monitor"
+)
+
+// TestRenderFits renders a live snapshot at several terminal sizes and checks
+// that every line fills the width exactly and the frame fits the height.
+func TestRenderFits(t *testing.T) {
+	ctx := context.Background()
+	m := &model{ctx: ctx, sampler: monitor.NewSampler(), opts: Options{Interval: time.Second, Sort: "cpu", ShowHosts: true}, history: map[string][]float64{}}
+	for range 2 {
+		snap, err := m.sampler.Sample(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.ingest(snap)
+		time.Sleep(200 * time.Millisecond)
+	}
+	for _, tree := range []bool{false, true} {
+		m.tree = tree
+		for _, sz := range [][2]int{{200, 50}, {160, 44}, {120, 40}, {80, 24}, {60, 15}} {
+			m.width, m.height = sz[0], sz[1]
+			out := m.render()
+			lines := strings.Split(out, "\n")
+			if len(lines) > sz[1] {
+				t.Errorf("%dx%d tree=%v: %d lines", sz[0], sz[1], tree, len(lines))
+			}
+			for i, l := range lines {
+				if w := ansi.StringWidth(l); w != sz[0] {
+					t.Errorf("%dx%d tree=%v: line %d is %d wide: %q", sz[0], sz[1], tree, i, w, ansi.Strip(l))
+				}
+			}
+			if os.Getenv("AINSPECT_DUMP") != "" && sz[0] == 160 {
+				t.Logf("\n%s", ansi.Strip(out))
+			}
+		}
+	}
+}

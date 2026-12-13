@@ -1,0 +1,542 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/yrashk/ainspect/internal/format"
+	"github.com/yrashk/ainspect/internal/monitor"
+	"github.com/yrashk/ainspect/internal/theme"
+)
+
+// layout records where things were drawn so mouse events can be mapped
+// back to rows and columns.
+type layout struct {
+	chatsTop, chatsBottom int // panel extent, inclusive
+	chatsHeaderY          int
+	chatsDataY            int
+	chatRows              []rowRef // one per visible data line
+	sortCols              []sortCol
+
+	procsTop, procsBottom int
+	procsDataY            int
+	procRows              []int // process index per visible data line
+}
+
+type rowRef struct {
+	group int
+	proc  int // -1 for the group's own row
+}
+
+type sortCol struct {
+	x0, x1 int
+	key    string
+}
+
+const contentX = 2 // border + padding
+
+func (m *model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.WindowTitle = "ainspect top"
+	return v
+}
+
+func (m *model) render() string {
+	m.lay = layout{}
+	if m.width == 0 {
+		return ""
+	}
+	if m.snap == nil {
+		if m.err != nil {
+			return "error: " + m.err.Error()
+		}
+		return styleDim.Render("sampling…")
+	}
+
+	w, h := m.width, m.height
+	avail := h - 1 // footer
+
+	// Height budget: graphs on top, chats in the middle, processes below.
+	topH := 0
+	if avail >= 24 {
+		topH = min(max(avail/4, 6), 10)
+	}
+	rest := avail - topH
+	detailH := 0
+	if rest >= 14 {
+		detailH = max(rest*2/5, 7)
+	}
+	chatsH := rest - detailH
+
+	var parts []string
+	if topH > 0 {
+		parts = append(parts, m.topPanels(w, topH))
+	}
+	parts = append(parts, m.chatsPanel(w, topH, chatsH))
+	if detailH > 0 {
+		parts = append(parts, m.detailPanel(w, topH+chatsH, detailH))
+	}
+	parts = append(parts, m.footer(w))
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+func (m *model) topPanels(w, h int) string {
+	s := m.snap
+	tot := s.Totals()
+	memW := min(max(w/3, 36), 58)
+	cpuW := w - memW
+
+	// CPU panel: braille history of agent CPU in cores, autoscaled.
+	gw, gh := boxInner(cpuW), h-3
+	cores := max(s.NumCPU, 1)
+	peak := 1.0
+	for _, v := range m.cpuHist {
+		peak = math.Max(peak, v)
+	}
+	scale := math.Min(math.Pow(2, math.Ceil(math.Log2(peak*1.1))), float64(cores))
+	vals := make([]float64, len(m.cpuHist))
+	for i, v := range m.cpuHist {
+		vals[i] = v / scale
+	}
+	head := fmt.Sprintf("%s %s  %s %s  %s",
+		styleText.Render("agents"), gradStyle(tot.CPUPct/float64(cores*100)).Render(fmt.Sprintf("%.0f%%", tot.CPUPct)),
+		styleText.Render("system"), gradStyle(s.SysCPUPct/100).Render(fmt.Sprintf("%.0f%%", s.SysCPUPct)),
+		styleDim.Render(fmt.Sprintf("· %d cores · %d procs", cores, s.NumProcs())))
+	body := append([]string{head}, graph(vals, gw, gh)...)
+	right := styleDim.Render(fmt.Sprintf("scale %g cores · %s", scale, m.opts.Interval))
+	cpu := box("cpu", right, body, cpuW, h, false)
+
+	// Memory and IO panel.
+	mw := boxInner(memW)
+	barW := max(mw-17, 4)
+	frac := func(n, d uint64) float64 {
+		if d == 0 {
+			return 0
+		}
+		return float64(n) / float64(d)
+	}
+	lines := []string{
+		styleText.Render("agents ") + meter(frac(tot.Mem, s.SysMem.Total), barW) + padLeft(format.Bytes(float64(tot.Mem)), 10),
+		styleText.Render("system ") + meter(frac(s.SysMem.Used, s.SysMem.Total), barW) + padLeft(format.Bytes(float64(s.SysMem.Used)), 10),
+		styleDim.Render(fmt.Sprintf("of %s · %d threads", format.Bytes(float64(s.SysMem.Total)), tot.Threads)),
+		"",
+		styleText.Render("disk ") + styleDim.Render("r ") + padLeft(format.Rate(tot.DiskReadRate), 10) +
+			styleDim.Render("   w ") + padLeft(format.Rate(tot.DiskWriteRate), 10),
+	}
+	if s.NetEnabled {
+		lines = append(lines, styleText.Render("net  ")+styleDim.Render("↓ ")+padLeft(format.Rate(tot.NetInRate), 10)+
+			styleDim.Render("   ↑ ")+padLeft(format.Rate(tot.NetOutRate), 10))
+	} else {
+		lines = append(lines, styleDim.Render("net  n/a on this platform"))
+	}
+	mem := box("mem · io", "", lines, memW, h, false)
+	return lipgloss.JoinHorizontal(lipgloss.Top, cpu, mem)
+}
+
+type chatCols struct {
+	agentW, titleW, sparkW int
+	disk, net              bool
+}
+
+const (
+	wProcs = 6
+	wCPU   = 7
+	wMem   = 7
+	wRate  = 15
+	wState = 8
+	wSeen  = 6
+	wMark  = 2
+	wAgent = 10
+)
+
+func (m *model) chatColumns(inner int) chatCols {
+	c := chatCols{agentW: wAgent, sparkW: 16, disk: true, net: m.snap.NetEnabled}
+	fixed := func() int {
+		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW
+		if c.disk {
+			n += wRate
+		}
+		if c.net {
+			n += wRate
+		}
+		return n
+	}
+	for inner-fixed() < 24 {
+		switch {
+		case c.sparkW > 0:
+			c.sparkW = 0
+		case c.net:
+			c.net = false
+		case c.disk:
+			c.disk = false
+		default:
+			c.titleW = max(inner-fixed(), 8)
+			return c
+		}
+	}
+	c.titleW = inner - fixed()
+	return c
+}
+
+func (m *model) chatsPanel(w, y0, h int) string {
+	inner := boxInner(w)
+	c := m.chatColumns(inner)
+
+	// Header, remembering clickable sort columns.
+	var hdr strings.Builder
+	x := contentX
+	addCol := func(text string, width int, right bool, key string) {
+		if key != "" && key == m.opts.Sort && !(text == "CPU HISTORY") {
+			text += "▾"
+		}
+		if right {
+			hdr.WriteString(padLeft(text, width))
+		} else {
+			hdr.WriteString(fit(text, width))
+		}
+		if key != "" {
+			m.lay.sortCols = append(m.lay.sortCols, sortCol{x0: x, x1: x + width - 1, key: key})
+		}
+		x += width
+	}
+	addCol("", wMark, false, "")
+	addCol("AGENT", c.agentW, false, "")
+	addCol("CHAT", c.titleW, false, "")
+	if c.sparkW > 0 {
+		addCol("CPU HISTORY", c.sparkW, false, "cpu")
+	}
+	addCol("PROCS", wProcs, true, "procs")
+	addCol("CPU%", wCPU, true, "cpu")
+	addCol("MEM", wMem, true, "mem")
+	if c.disk {
+		addCol("DISK R/W", wRate, true, "disk")
+	}
+	if c.net {
+		addCol("NET ↓/↑", wRate, true, "net")
+	}
+	addCol("STATE", wState, true, "")
+	addCol("SEEN", wSeen, true, "recent")
+	body := []string{styleHeader.Render(hdr.String())}
+
+	// Flatten groups (and, in tree mode, their processes) into lines.
+	var refs []rowRef
+	selLine := 0
+	for i, g := range m.groups {
+		if g.Kind != monitor.KindChat && (i == 0 || m.groups[i-1].Kind == monitor.KindChat) {
+			refs = append(refs, rowRef{group: -1, proc: -1}) // divider before infrastructure
+		}
+		if i == m.sel {
+			selLine = len(refs)
+		}
+		refs = append(refs, rowRef{group: i, proc: -1})
+		if m.tree {
+			for j := range g.Procs {
+				refs = append(refs, rowRef{group: i, proc: j})
+			}
+		}
+	}
+	rows := h - 3
+	if selLine < m.offset {
+		m.offset = selLine
+	}
+	if selLine >= m.offset+rows {
+		m.offset = selLine - rows + 1
+	}
+	m.offset = max(min(m.offset, len(refs)-rows), 0)
+
+	m.lay.chatsTop, m.lay.chatsBottom = y0, y0+h-1
+	m.lay.chatsHeaderY = y0 + 1
+	m.lay.chatsDataY = y0 + 2
+
+	cores := float64(max(m.snap.NumCPU, 1))
+	for li := m.offset; li < len(refs) && li < m.offset+rows; li++ {
+		ref := refs[li]
+		m.lay.chatRows = append(m.lay.chatRows, ref)
+		if ref.group < 0 {
+			label := " shared hosts & desktop apps "
+			body = append(body, styleDim.Render("──"+label+strings.Repeat("─", max(inner-2-len(label), 0))))
+			continue
+		}
+		g := m.groups[ref.group]
+		if ref.proc >= 0 {
+			body = append(body, m.inlineProcRow(g.Procs[ref.proc], c))
+			continue
+		}
+		selected := ref.group == m.sel
+		marker := "  "
+		if selected {
+			marker = "▌ "
+		}
+		agent := agentStyle(g.Agent).Render(fit(agentLabel(g), c.agentW))
+		title := styleText.Render(g.Title)
+		if g.Kind != monitor.KindChat {
+			title = styleDim.Render(g.Title)
+		}
+		line := marker + agent + fit(title, c.titleW)
+		if c.sparkW > 0 {
+			hist := m.history[g.Key]
+			scaled := make([]float64, len(hist))
+			for j, v := range hist {
+				// One full core reads as half height; saturates at two.
+				scaled[j] = v / min(cores, 2)
+			}
+			line += sparkline(scaled, c.sparkW-1) + " "
+		}
+		line += padLeft(fmt.Sprint(len(g.Procs)), wProcs)
+		line += gradStyle(g.CPUPct / 200).Render(padLeft(fmt.Sprintf("%.1f", g.CPUPct), wCPU))
+		line += memStyle(g.Mem).Render(padLeft(format.Bytes(float64(g.Mem)), wMem))
+		if c.disk {
+			line += padLeft(format.RatePair(g.DiskReadRate, g.DiskWriteRate), wRate)
+		}
+		if c.net {
+			line += padLeft(format.RatePair(g.NetInRate, g.NetOutRate), wRate)
+		}
+		line += stateStyle(g).Render(padLeft(stateLabel(g), wState))
+		line += styleDim.Render(padLeft(format.Ago(g.UpdatedAt, m.snap.Time), wSeen))
+		if selected {
+			line = selectedRow(line, inner, m.focus == focusChats)
+		}
+		body = append(body, line)
+	}
+	if len(m.groups) == 0 {
+		msg := "no running agent chats"
+		if m.filter != "" {
+			msg = "nothing matches /" + m.filter
+		}
+		body = append(body, styleDim.Render("  "+msg))
+	}
+
+	nChats := countChats(m.groups)
+	title := fmt.Sprintf("chats %d", nChats)
+	if m.opts.ShowHosts {
+		title = fmt.Sprintf("chats %d · hosts %d", nChats, len(m.groups)-nChats)
+	}
+	var right []string
+	if m.paused {
+		right = append(right, lipgloss.NewStyle().Foreground(colWarn).Render("paused"))
+	}
+	if m.filter != "" || m.filtering {
+		cursor := ""
+		if m.filtering {
+			cursor = "▏"
+		}
+		right = append(right, styleDim.Render("filter ")+styleKey.Render(m.filter+cursor))
+	}
+	if m.tree {
+		right = append(right, styleKey.Render("tree"))
+	}
+	if m.frozen {
+		right = append(right, lipgloss.NewStyle().Foreground(colWarn).Render("order frozen"))
+	}
+	right = append(right, styleDim.Render("sort ")+styleKey.Render(m.opts.Sort))
+	return box(title, strings.Join(right, "  "), body, w, h, m.focus == focusChats)
+}
+
+// inlineProcRow renders a process under its chat in tree mode, aligned with
+// the chat columns.
+func (m *model) inlineProcRow(p *monitor.Proc, c chatCols) string {
+	name := styleDim.Render(p.Tree) + procName(p) + styleDim.Render(p.Args())
+	pre := strings.Repeat(" ", wMark) + styleDim.Render(fit(fmt.Sprint(p.PID), c.agentW))
+	line := pre + fit(name, c.titleW+c.sparkW) + padLeft("", wProcs)
+	cpu := padLeft(fmt.Sprintf("%.1f", p.CPUPct), wCPU)
+	mem := padLeft(format.Bytes(float64(p.Mem)), wMem)
+	if p.Idle() {
+		line += styleDim.Render(cpu + mem)
+	} else {
+		line += gradStyle(p.CPUPct/200).Render(cpu) + memStyle(p.Mem).Render(mem)
+	}
+	if c.disk {
+		line += styleDim.Render(padLeft(format.RatePair(p.DiskReadRate, p.DiskWriteRate), wRate))
+	}
+	if c.net {
+		line += styleDim.Render(padLeft(format.RatePair(p.NetInRate, p.NetOutRate), wRate))
+	}
+	return line
+}
+
+func (m *model) detailPanel(w, y0, h int) string {
+	m.lay.procsTop, m.lay.procsBottom = y0, y0+h-1
+	m.lay.procsDataY = y0 + 3
+	g := m.selected()
+	if g == nil {
+		return box("processes", "", nil, w, h, m.focus == focusProcs)
+	}
+	inner := boxInner(w)
+	var info []string
+	if g.Kind == monitor.KindChat {
+		info = append(info, styleDim.Render("id ")+styleText.Render(g.ID))
+	}
+	if g.RootPID != 0 {
+		info = append(info, styleDim.Render("pid ")+styleText.Render(fmt.Sprint(g.RootPID)))
+	}
+	if g.CWD != "" {
+		info = append(info, styleDim.Render("cwd ")+styleText.Render(format.Path(g.CWD)))
+	}
+	if g.Model != "" {
+		info = append(info, styleDim.Render("model ")+styleText.Render(g.Model))
+	}
+	if g.Tokens > 0 {
+		info = append(info, styleDim.Render("tokens ")+styleText.Render(format.Count(g.Tokens)))
+	}
+	switch {
+	case g.Kind == monitor.KindChat && g.Desktop:
+		info = append(info, styleDim.Render("in ")+styleText.Render(desktopName(g.Agent)))
+	case g.TTY != "":
+		info = append(info, styleDim.Render("tty ")+styleText.Render(g.TTY))
+	}
+	body := []string{strings.Join(info, styleDim.Render("  ·  "))}
+
+	const wPID, wThr = 8, 5
+	net := m.snap.NetEnabled
+	cmdW := inner - wPID - wCPU - wMem - wThr - wRate
+	if net {
+		cmdW -= wRate
+	}
+	cmdW = max(cmdW, 10)
+	hdr := padLeft("PID", wPID-1) + " " + fit("COMMAND", cmdW) + padLeft("CPU%", wCPU) + padLeft("MEM", wMem) +
+		padLeft("THR", wThr) + padLeft("DISK R/W", wRate)
+	if net {
+		hdr += padLeft("NET ↓/↑", wRate)
+	}
+	body = append(body, styleHeader.Render(hdr))
+
+	rows := h - 4
+	if m.procSel < m.procOffset {
+		m.procOffset = m.procSel
+	}
+	if m.procSel >= m.procOffset+rows {
+		m.procOffset = m.procSel - rows + 1
+	}
+	m.procOffset = max(min(m.procOffset, len(g.Procs)-rows), 0)
+	for i := m.procOffset; i < len(g.Procs) && i < m.procOffset+rows; i++ {
+		p := g.Procs[i]
+		m.lay.procRows = append(m.lay.procRows, i)
+		cmd := styleDim.Render(p.Tree) + procName(p) + styleDim.Render(p.Args())
+		cpu := padLeft(fmt.Sprintf("%.1f", p.CPUPct), wCPU)
+		mem := padLeft(format.Bytes(float64(p.Mem)), wMem)
+		nums := styleDim.Render(cpu + mem)
+		if !p.Idle() {
+			nums = gradStyle(p.CPUPct/200).Render(cpu) + memStyle(p.Mem).Render(mem)
+		}
+		line := padLeft(fmt.Sprint(p.PID), wPID-1) + " " + fit(cmd, cmdW) + nums +
+			styleDim.Render(padLeft(fmt.Sprint(p.Threads), wThr)+padLeft(format.RatePair(p.DiskReadRate, p.DiskWriteRate), wRate))
+		if net {
+			line += styleDim.Render(padLeft(format.RatePair(p.NetInRate, p.NetOutRate), wRate))
+		}
+		if m.focus == focusProcs && i == m.procSel {
+			line = selectedRow(line, inner, true)
+		}
+		body = append(body, line)
+	}
+	title := agentStyle(g.Agent).Render(g.Agent) + " " + styleTitle.Render(g.Title)
+	right := styleDim.Render(fmt.Sprintf("%d procs · %.1f%% cpu · %s", len(g.Procs), g.CPUPct, format.Bytes(float64(g.Mem))))
+	return box(title, right, body, w, h, m.focus == focusProcs)
+}
+
+func (m *model) footer(w int) string {
+	if m.status != "" && time.Since(m.statusAt) < 6*time.Second {
+		st := lipgloss.NewStyle().Foreground(colOK)
+		if m.statusErr {
+			st = lipgloss.NewStyle().Foreground(colErr)
+		}
+		return fit(" "+st.Render(m.status), w)
+	}
+	if m.filtering {
+		return fit(" "+styleKey.Render("/")+m.filter+"▏ "+styleDim.Render("enter apply · esc clear"), w)
+	}
+	keys := []struct{ k, d string }{
+		{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"},
+		{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
+		{"mouse", "click · dbl-click go · wheel"},
+	}
+	var b strings.Builder
+	b.WriteString(" ")
+	for _, kd := range keys {
+		b.WriteString(styleKey.Render(kd.k) + " " + styleDim.Render(kd.d) + "  ")
+	}
+	if m.err != nil {
+		b.WriteString(lipgloss.NewStyle().Foreground(colErr).Render(m.err.Error()))
+	} else if m.snap.NetErr != nil {
+		b.WriteString(lipgloss.NewStyle().Foreground(colWarn).Render("net: " + m.snap.NetErr.Error()))
+	}
+	return fit(b.String(), w)
+}
+
+func agentStyle(agent string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(theme.AgentColor(agent)).Bold(true)
+}
+
+func agentLabel(g *monitor.Group) string {
+	switch g.Kind {
+	case monitor.KindHost:
+		return "⚙ " + g.Agent
+	case monitor.KindApp:
+		return "▣ " + g.Agent
+	}
+	return "● " + g.Agent
+}
+
+func stateLabel(g *monitor.Group) string {
+	switch {
+	case g.Paused():
+		return "paused"
+	case g.Stopped > 0:
+		return fmt.Sprintf("⏸%d/%d", g.Stopped, len(g.Procs))
+	case g.Status != "":
+		return g.Status
+	case g.Kind != monitor.KindChat:
+		return g.Kind
+	case g.CPUPct >= 5:
+		return "active"
+	}
+	return "-"
+}
+
+func stateStyle(g *monitor.Group) lipgloss.Style {
+	if g.Stopped > 0 {
+		return lipgloss.NewStyle().Foreground(colWarn).Bold(true)
+	}
+	switch stateLabel(g) {
+	case "busy", "active":
+		return lipgloss.NewStyle().Foreground(colOK)
+	case "orphaned":
+		return lipgloss.NewStyle().Foreground(colWarn)
+	}
+	return styleDim
+}
+
+func memStyle(b uint64) lipgloss.Style {
+	// 0 → green, 4G and up → red.
+	return gradStyle(float64(b) / (4 << 30))
+}
+
+func countChats(gs []*monitor.Group) int {
+	n := 0
+	for _, g := range gs {
+		if g.Kind == monitor.KindChat {
+			n++
+		}
+	}
+	return n
+}
+
+func desktopName(agent string) string {
+	if agent == "claude" {
+		return "Claude Desktop"
+	}
+	return "Codex Desktop"
+}
+
+func procName(p *monitor.Proc) string {
+	if p.Stopped {
+		return lipgloss.NewStyle().Foreground(colWarn).Bold(true).Render("⏸ " + p.Name)
+	}
+	return styleText.Render(p.Name)
+}

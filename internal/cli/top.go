@@ -1,0 +1,30 @@
+package cli
+
+import (
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/yrashk/ainspect/internal/tui"
+)
+
+func topCmd() *cobra.Command {
+	var opts tui.Options
+	cmd := &cobra.Command{
+		Use:   "top",
+		Short: "Live view of agent chats and the resources they use",
+		Long: `A btop-style live view of running Claude Code sessions and Codex threads.
+Every process is attributed to the chat that spawned it, so builds, test
+runs and dev servers count toward the conversation responsible for them.
+
+Press enter on a chat to jump to it: the terminal tab it runs in, or the
+conversation in Claude Desktop / Codex Desktop.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return tui.Run(cmd.Context(), opts)
+		},
+	}
+	cmd.Flags().DurationVarP(&opts.Interval, "interval", "i", time.Second, "refresh interval")
+	cmd.Flags().StringVarP(&opts.Sort, "sort", "s", "cpu", "initial sort: cpu, mem, disk, net, procs, recent")
+	cmd.Flags().BoolVar(&opts.ShowHosts, "hosts", true, "show shared hosts (codex app-server) and desktop apps")
+	return cmd
+}

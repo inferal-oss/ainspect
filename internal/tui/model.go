@@ -1,0 +1,522 @@
+// Package tui is ainspect's live, btop-style view of agent chats.
+package tui
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/yrashk/ainspect/internal/control"
+	"github.com/yrashk/ainspect/internal/jump"
+	"github.com/yrashk/ainspect/internal/monitor"
+)
+
+// Options configure the top view.
+type Options struct {
+	Interval  time.Duration
+	Sort      string
+	ShowHosts bool
+}
+
+const historyLen = 240
+
+type focusArea int
+
+const (
+	focusChats focusArea = iota
+	focusProcs
+)
+
+type model struct {
+	ctx     context.Context
+	sampler *monitor.Sampler
+	opts    Options
+
+	snap    *monitor.Snapshot
+	err     error
+	groups  []*monitor.Group // filtered + sorted view of snap.Groups
+	history map[string][]float64
+	cpuHist []float64 // agents' total CPU, in cores
+
+	width, height int
+	selKey        string
+	sel, offset   int
+	procSel       int
+	procOffset    int
+	focus         focusArea
+	tree          bool // expand every chat's processes inline
+	pinned        bool // the user picked a row; until then follow the top one
+
+	// frozen keeps rows in their current order while values keep updating.
+	frozen bool
+	order  map[string]int // row position by group key, from the last refresh
+	resort bool           // re-sort once even though frozen
+	lay    layout
+
+	lastClickKey string
+	lastClickAt  time.Time
+
+	paused    bool
+	filtering bool
+	filter    string
+
+	status    string
+	statusErr bool
+	statusAt  time.Time
+	sampling  bool
+}
+
+type sampleMsg struct {
+	snap *monitor.Snapshot
+	err  error
+}
+
+type tickMsg struct{}
+
+type jumpMsg struct {
+	title, msg string
+	err        error
+}
+
+type controlMsg struct {
+	msg string
+	err error
+}
+
+// Run starts the TUI and blocks until the user quits.
+func Run(ctx context.Context, opts Options) error {
+	if opts.Interval <= 0 {
+		opts.Interval = time.Second
+	}
+	if !slices.Contains(monitor.SortKeys, opts.Sort) {
+		return fmt.Errorf("unknown sort key %q (want one of %s)", opts.Sort, strings.Join(monitor.SortKeys, ", "))
+	}
+	m := &model{
+		ctx:     ctx,
+		sampler: monitor.NewSampler(),
+		opts:    opts,
+		history: map[string][]float64{},
+	}
+	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	return err
+}
+
+func (m *model) Init() tea.Cmd { return m.sample() }
+
+func (m *model) sample() tea.Cmd {
+	m.sampling = true
+	return func() tea.Msg {
+		snap, err := m.sampler.Sample(m.ctx)
+		return sampleMsg{snap, err}
+	}
+}
+
+func (m *model) tick() tea.Cmd {
+	// The very first sample has no rates; follow it up quickly.
+	d := m.opts.Interval
+	if m.snap == nil || m.snap.Interval == 0 {
+		d = 300 * time.Millisecond
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+
+	case sampleMsg:
+		m.sampling = false
+		m.err = msg.err
+		if msg.snap != nil {
+			m.ingest(msg.snap)
+		}
+		return m, m.tick()
+
+	case tickMsg:
+		if m.paused || m.sampling {
+			return m, m.tick()
+		}
+		return m, m.sample()
+
+	case controlMsg:
+		m.setStatus(msg.msg, msg.err != nil)
+		// Show the new state right away rather than at the next tick.
+		if !m.sampling {
+			return m, m.sample()
+		}
+		return m, nil
+
+	case jumpMsg:
+		if msg.err != nil {
+			m.setStatus(fmt.Sprintf("goto %s: %v", msg.title, msg.err), true)
+		} else {
+			m.setStatus(msg.msg, false)
+		}
+		return m, nil
+
+	case tea.KeyPressMsg:
+		return m.key(msg)
+
+	case tea.MouseWheelMsg:
+		mo := msg.Mouse()
+		d := 0
+		switch mo.Button {
+		case tea.MouseWheelUp:
+			d = -1
+		case tea.MouseWheelDown:
+			d = 1
+		}
+		if m.inProcs(mo.Y) {
+			m.focus = focusProcs
+		} else if m.inChats(mo.Y) {
+			m.focus = focusChats
+		}
+		m.move(d)
+		return m, nil
+
+	case tea.MouseClickMsg:
+		mo := msg.Mouse()
+		if mo.Button == tea.MouseLeft {
+			return m, m.click(mo.X, mo.Y)
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	if m.filtering {
+		switch k {
+		case "enter", "esc":
+			if k == "esc" {
+				m.filter = ""
+			}
+			m.filtering = false
+		case "backspace":
+			if r := []rune(m.filter); len(r) > 0 {
+				m.filter = string(r[:len(r)-1])
+			}
+		case "ctrl+c":
+			return m, tea.Quit
+		default:
+			if t := msg.Key().Text; t != "" {
+				m.filter += t
+			}
+		}
+		m.refreshView()
+		return m, nil
+	}
+
+	switch k {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "up", "k":
+		m.move(-1)
+	case "down", "j":
+		m.move(1)
+	case "pgup":
+		m.move(-10)
+	case "pgdown":
+		m.move(10)
+	case "home":
+		m.move(-1 << 20)
+	case "end":
+		m.move(1 << 20)
+	case "tab":
+		if m.focus == focusChats {
+			m.focus = focusProcs
+		} else {
+			m.focus = focusChats
+		}
+	case "esc":
+		if m.filter != "" {
+			m.filter = ""
+			m.refreshView()
+		} else {
+			m.focus = focusChats
+		}
+	case "left", "<":
+		m.cycleSort(-1)
+	case "right", ">":
+		m.cycleSort(1)
+	case "c":
+		m.setSort("cpu")
+	case "m":
+		m.setSort("mem")
+	case "d":
+		m.setSort("disk")
+	case "n":
+		m.setSort("net")
+	case "p":
+		m.setSort("procs")
+	case "r":
+		m.setSort("recent")
+	case "h":
+		m.opts.ShowHosts = !m.opts.ShowHosts
+		m.refreshView()
+	case "t":
+		m.tree = !m.tree
+	case "z":
+		return m, m.togglePause()
+	case "f":
+		m.frozen = !m.frozen
+		if m.frozen {
+			m.setStatus("row order frozen; values keep updating (f to unfreeze)", false)
+		} else {
+			m.setStatus("row order follows sort again", false)
+			m.refreshView()
+		}
+	case "/":
+		m.filtering = true
+	case " ":
+		m.paused = !m.paused
+	case "+", "=":
+		m.opts.Interval = min(m.opts.Interval+500*time.Millisecond, 10*time.Second)
+		m.setStatus("interval "+m.opts.Interval.String(), false)
+	case "-", "_":
+		m.opts.Interval = max(m.opts.Interval-500*time.Millisecond, 500*time.Millisecond)
+		m.setStatus("interval "+m.opts.Interval.String(), false)
+	case "enter", "g":
+		if g := m.selected(); g != nil {
+			return m, m.jump(g)
+		}
+	}
+	return m, nil
+}
+
+func (m *model) jump(g *monitor.Group) tea.Cmd {
+	m.setStatus("going to "+g.Title+"…", false)
+	ctx := m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		msg, err := jump.Go(ctx, g)
+		return jumpMsg{title: g.Title, msg: msg, err: err}
+	}
+}
+
+func (m *model) setStatus(s string, isErr bool) {
+	m.status, m.statusErr, m.statusAt = s, isErr, time.Now()
+}
+
+func (m *model) setSort(k string) {
+	m.opts.Sort = k
+	m.resort = true
+	m.refreshView()
+}
+
+func (m *model) cycleSort(d int) {
+	i := slices.Index(monitor.SortKeys, m.opts.Sort)
+	m.setSort(monitor.SortKeys[(i+d+len(monitor.SortKeys))%len(monitor.SortKeys)])
+}
+
+func (m *model) move(d int) {
+	if m.focus == focusProcs {
+		if g := m.selected(); g != nil {
+			m.procSel = min(max(m.procSel+d, 0), max(len(g.Procs)-1, 0))
+		}
+		return
+	}
+	if len(m.groups) == 0 {
+		return
+	}
+	m.sel = min(max(m.sel+d, 0), len(m.groups)-1)
+	m.selKey = m.groups[m.sel].Key
+	m.pinned = true
+	m.procSel, m.procOffset = 0, 0
+}
+
+func (m *model) selected() *monitor.Group {
+	if m.sel >= 0 && m.sel < len(m.groups) {
+		return m.groups[m.sel]
+	}
+	return nil
+}
+
+func (m *model) ingest(s *monitor.Snapshot) {
+	m.snap = s
+	if s.Interval == 0 {
+		m.refreshView()
+		return
+	}
+	seen := map[string]bool{}
+	var total float64
+	for _, g := range s.Groups {
+		seen[g.Key] = true
+		total += g.CPUPct
+		m.history[g.Key] = appendRing(m.history[g.Key], g.CPUPct/100)
+	}
+	for k := range m.history {
+		if !seen[k] {
+			delete(m.history, k)
+		}
+	}
+	m.cpuHist = appendRing(m.cpuHist, total/100)
+	m.refreshView()
+}
+
+func appendRing(xs []float64, v float64) []float64 {
+	xs = append(xs, v)
+	if len(xs) > historyLen {
+		xs = xs[len(xs)-historyLen:]
+	}
+	return xs
+}
+
+// refreshView recomputes the filtered, sorted group list and restores the
+// selection by key so it follows a chat as rows reorder.
+func (m *model) refreshView() {
+	if m.snap == nil {
+		return
+	}
+	m.groups = m.groups[:0]
+	f := strings.ToLower(m.filter)
+	for _, g := range m.snap.Groups {
+		if !m.opts.ShowHosts && g.Kind != monitor.KindChat {
+			continue
+		}
+		if f != "" && !matches(g, f) {
+			continue
+		}
+		m.groups = append(m.groups, g)
+	}
+	_ = monitor.Sort(m.groups, m.opts.Sort)
+	if m.frozen && !m.resort && m.order != nil {
+		// Known rows keep their place; new ones follow in sorted order
+		// (Sort already put them in the right relative order).
+		lastChat := -1
+		for _, g := range m.groups {
+			if p, ok := m.order[g.Key]; ok && g.Kind == monitor.KindChat {
+				lastChat = max(lastChat, p)
+			}
+		}
+		pos := func(g *monitor.Group) float64 {
+			if p, ok := m.order[g.Key]; ok {
+				return float64(p)
+			}
+			if g.Kind == monitor.KindChat {
+				return float64(lastChat) + 0.5 // with the chats, above hosts
+			}
+			return float64(len(m.order))
+		}
+		slices.SortStableFunc(m.groups, func(a, b *monitor.Group) int { return cmp.Compare(pos(a), pos(b)) })
+	}
+	m.resort = false
+	m.order = make(map[string]int, len(m.groups))
+	for i, g := range m.groups {
+		m.order[g.Key] = i
+	}
+
+	m.sel = 0
+	for i, g := range m.groups {
+		if m.pinned && g.Key == m.selKey {
+			m.sel = i
+			break
+		}
+	}
+	if len(m.groups) > 0 {
+		m.selKey = m.groups[m.sel].Key
+		m.procSel = min(m.procSel, max(len(m.groups[m.sel].Procs)-1, 0))
+	}
+}
+
+func matches(g *monitor.Group, f string) bool {
+	for _, s := range []string{g.Title, g.CWD, g.ID, g.Agent, g.Model} {
+		if strings.Contains(strings.ToLower(s), f) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *model) inChats(y int) bool { return y >= m.lay.chatsTop && y <= m.lay.chatsBottom }
+
+func (m *model) inProcs(y int) bool {
+	return m.lay.procsBottom > 0 && y >= m.lay.procsTop && y <= m.lay.procsBottom
+}
+
+// click handles a left click: header cells sort, rows select, and a second
+// click on the same chat goes to it.
+func (m *model) click(x, y int) tea.Cmd {
+	switch {
+	case y == m.lay.chatsHeaderY:
+		for _, c := range m.lay.sortCols {
+			if x >= c.x0 && x <= c.x1 {
+				m.setSort(c.key)
+				break
+			}
+		}
+	case m.inChats(y):
+		i := y - m.lay.chatsDataY
+		if i < 0 || i >= len(m.lay.chatRows) {
+			return nil
+		}
+		ref := m.lay.chatRows[i]
+		if ref.group < 0 {
+			return nil // divider
+		}
+		m.focus = focusChats
+		m.sel = ref.group
+		g := m.groups[ref.group]
+		if g.Key != m.selKey {
+			m.procSel, m.procOffset = 0, 0
+		}
+		m.selKey = g.Key
+		m.pinned = true
+		if ref.proc >= 0 {
+			m.procSel = ref.proc
+		}
+		double := m.lastClickKey == g.Key && time.Since(m.lastClickAt) < 400*time.Millisecond
+		m.lastClickKey, m.lastClickAt = g.Key, time.Now()
+		if double {
+			m.lastClickKey = ""
+			return m.jump(g)
+		}
+	case m.inProcs(y):
+		i := y - m.lay.procsDataY
+		if i >= 0 && i < len(m.lay.procRows) {
+			m.focus = focusProcs
+			m.procSel = m.lay.procRows[i]
+		}
+	}
+	return nil
+}
+
+// togglePause suspends or resumes the selection: the selected process and
+// its subtree when the process pane has focus, otherwise the whole chat.
+func (m *model) togglePause() tea.Cmd {
+	g := m.selected()
+	if g == nil {
+		return nil
+	}
+	pid, what, paused := 0, g.Title, g.Paused()
+	if m.focus == focusProcs && m.procSel < len(g.Procs) {
+		p := g.Procs[m.procSel]
+		pid, what, paused = p.PID, fmt.Sprintf("%s (pid %d)", p.Name, p.PID), p.Stopped
+	}
+	targets := control.Targets(g, pid)
+	return func() tea.Msg {
+		var n int
+		var err error
+		verb := "paused"
+		if paused {
+			verb = "resumed"
+			n, err = control.Resume(targets)
+		} else {
+			n, err = control.Pause(targets)
+		}
+		msg := fmt.Sprintf("%s %d processes: %s", verb, n, what)
+		if err != nil {
+			msg += ": " + err.Error()
+		}
+		return controlMsg{msg: msg, err: err}
+	}
+}

@@ -1,0 +1,66 @@
+// Package theme holds ainspect's colours, shared by the TUI and plain output.
+package theme
+
+import (
+	"image/color"
+	"math"
+
+	"charm.land/lipgloss/v2"
+	colorful "github.com/lucasb-eyer/go-colorful"
+)
+
+// Palette, loosely after btop's default theme.
+var (
+	Border = lipgloss.Color("#4c566a")
+	Accent = lipgloss.Color("#88c0d0")
+	Title  = lipgloss.Color("#e5e9f0")
+	Dim    = lipgloss.Color("#6b7280")
+	Text   = lipgloss.Color("#d8dee9")
+	SelBg  = lipgloss.Color("#2e3a4f")
+	Claude = lipgloss.Color("#D97757")
+	Codex  = lipgloss.Color("#7aa2f7")
+	OK     = lipgloss.Color("#a3be8c")
+	Warn   = lipgloss.Color("#ebcb8b")
+	Err    = lipgloss.Color("#bf616a")
+)
+
+var gradStops = []string{"#50c878", "#a3be8c", "#ebcb8b", "#d08770", "#bf616a"}
+
+const gradSteps = 32
+
+var gradStyles = func() (out [gradSteps]lipgloss.Style) {
+	stops := make([]colorful.Color, len(gradStops))
+	for i, h := range gradStops {
+		stops[i], _ = colorful.Hex(h)
+	}
+	for i := range gradSteps {
+		f := float64(i) / (gradSteps - 1) * float64(len(stops)-1)
+		j := int(math.Min(f, float64(len(stops)-2)))
+		c := stops[j].BlendLab(stops[j+1], f-float64(j)).Clamped()
+		out[i] = lipgloss.NewStyle().Foreground(lipgloss.Color(c.Hex()))
+	}
+	return out
+}()
+
+// Grad returns a foreground style on the green→red scale for f in [0,1].
+func Grad(f float64) lipgloss.Style {
+	return gradStyles[int(Clamp01(f)*(gradSteps-1)+0.5)]
+}
+
+// AgentColor is the brand-ish colour for an agent.
+func AgentColor(agent string) color.Color {
+	if agent == "claude" {
+		return Claude
+	}
+	return Codex
+}
+
+func Clamp01(f float64) float64 {
+	switch {
+	case f < 0 || math.IsNaN(f):
+		return 0
+	case f > 1:
+		return 1
+	}
+	return f
+}
