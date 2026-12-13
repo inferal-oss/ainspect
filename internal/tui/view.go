@@ -123,8 +123,15 @@ func (m *model) render() string {
 func (m *model) topPanels(w, h int) string {
 	s := m.snap
 	tot := s.Totals()
-	memW := min(max(w/3, 36), 58)
-	cpuW := w - memW
+	memW := min(max(w/4, 36), 52)
+	graphsW := w - memW
+	cpuW := graphsW
+	histW := 0
+	if graphsW >= 80 {
+		// CPU and memory history side by side.
+		cpuW = graphsW / 2
+		histW = graphsW - cpuW
+	}
 
 	// CPU panel: braille history of agent CPU in cores, autoscaled.
 	gw, gh := boxInner(cpuW), h-3
@@ -145,6 +152,31 @@ func (m *model) topPanels(w, h int) string {
 	body := append([]string{head}, graph(vals, gw, gh)...)
 	right := styleDim.Render(fmt.Sprintf("scale %g cores · %s", scale, m.opts.Interval))
 	cpu := box("cpu", right, body, cpuW, h, false)
+
+	// Memory history: agents' total footprint, autoscaled to a power of
+	// two GB and capped at installed memory.
+	var memGraph string
+	if histW > 0 {
+		const gb = float64(1 << 30)
+		mpeak := gb
+		for _, v := range m.memHist {
+			mpeak = math.Max(mpeak, v)
+		}
+		mscale := math.Pow(2, math.Ceil(math.Log2(mpeak*1.1/gb))) * gb
+		if s.SysMem.Total > 0 {
+			mscale = math.Min(mscale, float64(s.SysMem.Total))
+		}
+		mvals := make([]float64, len(m.memHist))
+		for i, v := range m.memHist {
+			mvals[i] = v / mscale
+		}
+		mhead := styleText.Render("agents ") + memStyle(tot.Mem).Render(format.Bytes(float64(tot.Mem)))
+		if s.SysMem.Total > 0 {
+			mhead += styleDim.Render(fmt.Sprintf("  · %.0f%% of %s", 100*float64(tot.Mem)/float64(s.SysMem.Total), format.Bytes(float64(s.SysMem.Total))))
+		}
+		mbody := append([]string{mhead}, graph(mvals, boxInner(histW), gh)...)
+		memGraph = box("memory", styleDim.Render("scale "+format.Bytes(mscale)), mbody, histW, h, false)
+	}
 
 	// Memory and IO panel.
 	mw := boxInner(memW)
@@ -170,6 +202,9 @@ func (m *model) topPanels(w, h int) string {
 		lines = append(lines, styleDim.Render("net  n/a on this platform"))
 	}
 	mem := box("mem · io", "", lines, memW, h, false)
+	if memGraph != "" {
+		return lipgloss.JoinHorizontal(lipgloss.Top, cpu, memGraph, mem)
+	}
 	return lipgloss.JoinHorizontal(lipgloss.Top, cpu, mem)
 }
 
@@ -463,8 +498,16 @@ func (m *model) detailPanel(w, y0, h int) string {
 			tailHdr += padLeft("NET ↓/↑", wRate)
 		}
 	}
+	// CPU and memory history per process, when there is room.
+	const wHist = 11
+	hist := inner >= 120
+	histHdr := ""
+	if hist {
+		tailW += 2 * wHist
+		histHdr = " " + fit("CPU HIST", wHist-1) + " " + fit("MEM HIST", wHist-1)
+	}
 	cmdW := max(inner-wPID-wCPU-wMem-tailW, 10)
-	hdr := padLeft("PID", wPID-1) + " " + fit("COMMAND", cmdW) + padLeft("CPU%", wCPU) + padLeft("MEM", wMem) + tailHdr
+	hdr := padLeft("PID", wPID-1) + " " + fit("COMMAND", cmdW) + padLeft("CPU%", wCPU) + padLeft("MEM", wMem) + histHdr + tailHdr
 	body = append(body, styleHeader.Render(hdr))
 
 	rows := h - 5
@@ -486,6 +529,9 @@ func (m *model) detailPanel(w, y0, h int) string {
 			nums = gradStyle(p.CPUPct/200).Render(cpu) + memStyle(p.Mem).Render(mem)
 		}
 		line := padLeft(fmt.Sprint(p.PID), wPID-1) + " " + fit(cmd, cmdW) + nums
+		if hist {
+			line += " " + m.procSparks(p, wHist-1)
+		}
 		if m.sched {
 			line += m.schedCells(p.Sched, p.CPUPct) +
 				styleDim.Render(padLeft(rateCount(p.CSwRate), wRateS)+padLeft(rateCount(p.PageInRate), wRateS))
@@ -890,4 +936,27 @@ func (m *model) helpPanel(w, h int) string {
 		}
 	}
 	return box("keys", styleDim.Render("? or esc to close"), body, w, h, true)
+}
+
+// procSparks renders a process's CPU history (full height at two cores)
+// and memory history (scaled to its own peak, at least 256 MB, so growth
+// shows clearly), each w cells wide.
+func (m *model) procSparks(p *monitor.Proc, w int) string {
+	h := m.procHist[keyOf(p)]
+	if h == nil {
+		return strings.Repeat(" ", 2*w+1)
+	}
+	cpu := make([]float64, len(h.cpu))
+	for i, v := range h.cpu {
+		cpu[i] = v / 2
+	}
+	peak := float64(256 << 20)
+	for _, v := range h.mem {
+		peak = math.Max(peak, v)
+	}
+	mem := make([]float64, len(h.mem))
+	for i, v := range h.mem {
+		mem[i] = v / peak
+	}
+	return sparkline(cpu, w) + " " + sparkline(mem, w)
 }

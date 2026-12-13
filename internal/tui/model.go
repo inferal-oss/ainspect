@@ -47,6 +47,9 @@ type model struct {
 	groups  []*monitor.Group // filtered + sorted view of snap.Groups
 	history map[string][]float64
 	cpuHist []float64 // agents' total CPU, in cores
+	memHist []float64 // agents' total memory, in bytes
+	// procHist is per-process CPU (fraction of a core) and memory history.
+	procHist map[pinKey]*procHistory
 
 	width, height int
 	selKey        string
@@ -491,6 +494,31 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		}
 	}
 	m.cpuHist = appendRing(m.cpuHist, total/100)
+	var mem float64
+	if m.procHist == nil {
+		m.procHist = map[pinKey]*procHistory{}
+	}
+	live := map[pinKey]bool{}
+	for _, g := range s.Groups {
+		mem += float64(g.Mem)
+		for _, p := range g.Procs {
+			k := keyOf(p)
+			live[k] = true
+			h := m.procHist[k]
+			if h == nil {
+				h = &procHistory{}
+				m.procHist[k] = h
+			}
+			h.cpu = appendRingN(h.cpu, p.CPUPct/100, procHistoryLen)
+			h.mem = appendRingN(h.mem, float64(p.Mem), procHistoryLen)
+		}
+	}
+	for k := range m.procHist {
+		if !live[k] {
+			delete(m.procHist, k)
+		}
+	}
+	m.memHist = appendRing(m.memHist, mem)
 	m.refreshView()
 }
 
@@ -702,4 +730,16 @@ func (m *model) togglePause() tea.Cmd {
 		}
 		return controlMsg{msg: msg, err: err}
 	}
+}
+
+type procHistory struct{ cpu, mem []float64 }
+
+const procHistoryLen = 60
+
+func appendRingN(xs []float64, v float64, n int) []float64 {
+	xs = append(xs, v)
+	if len(xs) > n {
+		xs = xs[len(xs)-n:]
+	}
+	return xs
 }
