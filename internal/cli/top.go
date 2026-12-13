@@ -27,6 +27,6 @@ conversation in Claude Desktop / Codex Desktop.`,
 	cmd.Flags().StringVarP(&opts.Sort, "sort", "s", "cpu", "initial sort: cpu, mem, disk, net, procs, recent")
 	cmd.Flags().BoolVar(&opts.ShowHosts, "hosts", true, "show shared hosts (codex app-server) and desktop apps")
 	cmd.Flags().BoolVar(&opts.Projects, "projects", true, "group chats by project (toggle with P)")
-	cmd.Flags().BoolVarP(&opts.Guardian, "guardian", "G", false, "start with guardian countermeasures on (toggle with G)")
+	cmd.Flags().BoolVarP(&opts.Guardian, "guardian", "G", true, "guardian countermeasures armed (toggle with G; --guardian=false to start disarmed)")
 	return cmd
 }

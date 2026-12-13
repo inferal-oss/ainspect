@@ -248,3 +248,18 @@ func TestNamesOffendersAndExplainsInaction(t *testing.T) {
 		}
 	}
 }
+
+func TestCriticalPausesLargestWhenNothingGrows(t *testing.T) {
+	act := &fakeActuator{protected: map[int]bool{}}
+	g := New(DefaultPolicy(), act, nil)
+	g.Act = true
+	// Kernel says critical; rustc holds a steady 50GB.
+	for s := 0; s < 10 && len(act.paused) == 0; s++ {
+		snap := snapshot(s, 30, 50<<30, 100)
+		snap.Pressure.Level = 2 // sys.PressureCritical
+		g.Observe(snap)
+	}
+	if len(act.paused) == 0 || act.paused[0] != 101 {
+		t.Fatalf("paused %v, want the tool run rooted at 101", act.paused)
+	}
+}

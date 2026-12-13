@@ -119,7 +119,7 @@ plus CPU saturation, and steps in while the machine is still usable:
 |-|-|-|
 | elevated | ≤20% free, kernel "warn", or exhaustion forecast < 5m | notify |
 | high | ≤12% free or forecast < 2m | deprioritize the fastest-growing tool run |
-| critical | ≤6% free, kernel "critical", or forecast < 30s | pause the fastest-growing tool run |
+| critical | ≤6% free, kernel "critical", or forecast < 30s | pause the fastest-growing tool run, or, if nothing is growing, the largest (≥ 2 GB) so it can be paged out without thrashing |
 | CPU | ≥95% busy for 15s, agents using ≥ half the machine | deprioritize the heaviest tool run |
 
 * A *tool run* is the subtree an agent started (e.g. `bash -lc cargo build`
@@ -133,7 +133,8 @@ plus CPU saturation, and steps in while the machine is still usable:
   (`$XDG_STATE_HOME/ainspect/` on Linux), which is also how a later run knows
   what to restore.
 
-In `top`: `G` arms it (or start with `top -G`); the UI turns green while armed
+In `top` it is armed by default (`G` toggles, `--guardian=false` starts
+disarmed); the UI is green while armed
 and shifts to yellow, orange and red as things get worse. `l` opens the
 guardian view: active interventions (`r` restore, `R` restore all) and the
 log. Headless: `ainspect guardian` (`--watch` to only assess),

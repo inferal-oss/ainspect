@@ -51,6 +51,10 @@ type Policy struct {
 	ExemptFor time.Duration // how long restored processes are left alone
 	MinGrowth float64       // bytes/s for a process tree to count as growing
 	MinCPU    float64       // percent for a tree to be a CPU target
+	// MinPauseMem is the footprint at which, at critical with nothing
+	// growing, the largest tool run is paused anyway so the system can
+	// page it out without it thrashing back in.
+	MinPauseMem uint64
 }
 
 // DefaultPolicy is tuned to act while the machine is still responsive.
@@ -64,6 +68,8 @@ func DefaultPolicy() Policy {
 		ExemptFor: 10 * time.Minute,
 		MinGrowth: 4 << 20,
 		MinCPU:    100,
+
+		MinPauseMem: 2 << 30,
 	}
 }
 
@@ -543,6 +549,12 @@ func (g *Guardian) intervene(snap *monitor.Snapshot) (Event, bool) {
 	case st.Level == LevelCritical:
 		if c := byGrowth(); c != nil {
 			return g.pause(snap, c, "memory critical: "+st.Reason), true
+		}
+		// Nothing growing, but the machine is at the edge: stop the largest
+		// tool run so the system can page it out without it thrashing back.
+		sort.Slice(cands, func(i, j int) bool { return cands[i].mem > cands[j].mem })
+		if len(cands) > 0 && cands[0].mem >= g.Policy.MinPauseMem {
+			return g.pause(snap, cands[0], "memory critical, largest agent tool run: "+st.Reason), true
 		}
 	case st.Level == LevelHigh:
 		sort.Slice(cands, func(i, j int) bool { return cands[i].growth > cands[j].growth })
