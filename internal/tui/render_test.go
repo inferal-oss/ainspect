@@ -26,11 +26,13 @@ func TestRenderFits(t *testing.T) {
 		m.ingest(snap)
 		time.Sleep(200 * time.Millisecond)
 	}
-	for _, view := range []int{0, 1, 2, 3} {
+	for _, view := range []int{0, 1, 2, 3, 4} {
 		tree := view == 1
 		m.tree = tree
 		m.guardView = view == 2
 		m.sched = view == 3
+		m.byProject = view == 4
+		m.refreshView()
 		for _, sz := range [][2]int{{200, 50}, {160, 44}, {120, 40}, {80, 24}, {60, 15}} {
 			m.width, m.height = sz[0], sz[1]
 			out := m.render()
@@ -43,7 +45,7 @@ func TestRenderFits(t *testing.T) {
 					t.Errorf("%dx%d tree=%v: line %d is %d wide: %q", sz[0], sz[1], tree, i, w, ansi.Strip(l))
 				}
 			}
-			if os.Getenv("AINSPECT_DUMP") != "" && sz[0] == 160 && m.sched {
+			if os.Getenv("AINSPECT_DUMP") != "" && sz[0] == 160 && m.byProject {
 				t.Logf("\n%s", ansi.Strip(out))
 			}
 		}

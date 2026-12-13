@@ -60,6 +60,7 @@ type model struct {
 
 	logv      *logView // bottom panel follows a chat log or process output
 	sched     bool     // scheduling columns instead of I/O
+	byProject bool     // group chats under their projects
 	pins      map[pinKey]bool
 	prompt    *prompt // a one-line question in the footer (Linux CPU list)
 	guard     *guardian.Guardian
@@ -324,6 +325,14 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshView()
 	case "t":
 		m.tree = !m.tree
+	case "P":
+		m.byProject = !m.byProject
+		m.refreshView()
+		if m.byProject {
+			m.notify(msgInfo, "Grouped by project", "chats under their repository (worktrees count as their repo) · P to ungroup")
+		} else {
+			m.notify(msgInfo, "Ungrouped", "P to group by project")
+		}
 	case "s":
 		m.sched = !m.sched
 		if m.sched {
@@ -511,6 +520,29 @@ func (m *model) refreshView() {
 		slices.SortStableFunc(m.groups, func(a, b *monitor.Group) int { return cmp.Compare(pos(a), pos(b)) })
 	}
 	m.resort = false
+	if m.byProject {
+		// Projects in the order of their highest-ranked chat; chats keep
+		// their order within a project. Hosts and apps stay last.
+		rank := map[string]int{}
+		for i, g := range m.groups {
+			if _, ok := rank[g.Project.Key]; !ok && g.Kind == monitor.KindChat {
+				rank[g.Project.Key] = i
+			}
+		}
+		slices.SortStableFunc(m.groups, func(a, b *monitor.Group) int {
+			ca, cb := a.Kind == monitor.KindChat, b.Kind == monitor.KindChat
+			switch {
+			case ca != cb:
+				if ca {
+					return -1
+				}
+				return 1
+			case !ca:
+				return 0
+			}
+			return rank[a.Project.Key] - rank[b.Project.Key]
+		})
+	}
 	m.order = make(map[string]int, len(m.groups))
 	for i, g := range m.groups {
 		m.order[g.Key] = i

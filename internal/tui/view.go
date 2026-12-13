@@ -34,8 +34,9 @@ type layout struct {
 }
 
 type rowRef struct {
-	group int
-	proc  int // -1 for the group's own row
+	group   int // -1 for the hosts divider, -2 for a project heading
+	proc    int // -1 for the group's own row
+	project string
 }
 
 type sortCol struct {
@@ -272,6 +273,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	var refs []rowRef
 	selLine := 0
 	for i, g := range m.groups {
+		if m.byProject && g.Kind == monitor.KindChat && (i == 0 || m.groups[i-1].Project.Key != g.Project.Key) {
+			refs = append(refs, rowRef{group: -2, proc: -1, project: g.Project.Key})
+		}
 		if g.Kind != monitor.KindChat && (i == 0 || m.groups[i-1].Kind == monitor.KindChat) {
 			refs = append(refs, rowRef{group: -1, proc: -1}) // divider before infrastructure
 		}
@@ -302,6 +306,10 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	for li := m.offset; li < len(refs) && li < m.offset+rows; li++ {
 		ref := refs[li]
 		m.lay.chatRows = append(m.lay.chatRows, ref)
+		if ref.group == -2 {
+			body = append(body, m.projectRow(ref.project, c))
+			continue
+		}
 		if ref.group < 0 {
 			label := " shared hosts & desktop apps "
 			body = append(body, styleDim.Render("──"+label+strings.Repeat("─", max(inner-2-len(label), 0))))
@@ -377,6 +385,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	}
 	if m.tree {
 		right = append(right, styleKey.Render("tree"))
+	}
+	if m.byProject {
+		right = append(right, styleKey.Render("by project"))
 	}
 	if m.frozen {
 		right = append(right, lipgloss.NewStyle().Foreground(colWarn).Render("order frozen"))
@@ -515,7 +526,7 @@ func (m *model) footer(w int) string {
 		}
 	} else {
 		keys = []struct{ k, d string }{
-			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"o", "chat log / output"}, {"s", "sched"}, {"a", "pin"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
+			{"↑↓", "select"}, {"enter", "go to chat"}, {"t", "tree"}, {"o", "chat log / output"}, {"s", "sched"}, {"P", "by project"}, {"a", "pin"}, {"z", "pause/resume"}, {"tab", "procs"}, {"←→", "sort"}, {"f", "freeze order"}, {"G", "guardian"}, {"l", "guardian log"},
 			{"/", "filter"}, {"h", "hosts"}, {"+-", "interval"}, {"space", "pause"}, {"q", "quit"},
 			{"mouse", "click · dbl-click go · wheel"},
 		}
@@ -712,4 +723,29 @@ func dashIf(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// projectRow is a project heading in the chats table, with totals for its
+// chats aligned to the table's columns.
+func (m *model) projectRow(key string, c chatCols) string {
+	var name string
+	var chats, procs int
+	var cpu float64
+	var mem uint64
+	for _, g := range m.groups {
+		if g.Kind != monitor.KindChat || g.Project.Key != key {
+			continue
+		}
+		name = g.Project.Name
+		chats++
+		procs += len(g.Procs)
+		cpu += g.CPUPct
+		mem += g.Mem
+	}
+	label := styleKey.Render("⌂ "+name) + styleDim.Render("  "+plural(chats, "chat"))
+	line := strings.Repeat(" ", wMark) + fit(label, c.agentW+c.titleW+c.sparkW) +
+		styleText.Bold(true).Render(padLeft(fmt.Sprint(procs), wProcs)) +
+		gradStyle(cpu/200).Bold(true).Render(padLeft(fmt.Sprintf("%.1f", cpu), wCPU)) +
+		memStyle(mem).Bold(true).Render(padLeft(format.Bytes(float64(mem)), wMem))
+	return line
 }

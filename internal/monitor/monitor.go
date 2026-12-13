@@ -76,6 +76,8 @@ type Group struct {
 	// Inferred marks a chat attributed by working directory only: none of
 	// its processes carried the thread ID in a readable form.
 	Inferred bool
+	// Project is the repository the chat works in (chats only).
+	Project Project
 
 	CPUPct                float64
 	Mem                   uint64
@@ -162,6 +164,7 @@ type Sampler struct {
 
 	claudeLast map[int]knownClaude     // last good registry entry per live process
 	titles     map[string]*claudeTitle // per Claude session: transcript path and title
+	projects   map[string]Project      // by working directory
 	recent     map[string]recentGroup  // chats seen lately, for lingering
 	prev       map[proc.Key]prevSample
 	prevTime   time.Time
@@ -176,6 +179,7 @@ func NewSampler() *Sampler {
 		details:    map[proc.Key]cachedDetails{},
 		claudeLast: map[int]knownClaude{},
 		titles:     map[string]*claudeTitle{},
+		projects:   map[string]Project{},
 		recent:     map[string]recentGroup{},
 		prev:       map[proc.Key]prevSample{},
 	}
@@ -338,6 +342,9 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 
 	s.enrichCodex(groups)
 	for _, g := range groups {
+		if g.Kind == KindChat {
+			g.Project = s.project(g.CWD)
+		}
 		if root := byPID[g.RootPID]; root != nil {
 			g.TTY = proc.TTYName(root.TTY)
 		}
@@ -657,7 +664,7 @@ func (s *Sampler) linger(live map[string]*Group, now time.Time) []*Group {
 			Title: r.g.Title, CWD: r.g.CWD, Model: r.g.Model, Tokens: r.g.Tokens,
 			UpdatedAt: r.g.UpdatedAt, RootPID: r.g.RootPID, TTY: r.g.TTY,
 			Desktop: r.g.Desktop, HostSessionID: r.g.HostSessionID, Transcript: r.g.Transcript,
-			Idle: true, Status: "idle",
+			Idle: true, Status: "idle", Project: r.g.Project,
 		}
 		if g.Agent == "claude" && g.RootPID != 0 {
 			g.Status = "ended" // the agent process itself is gone
@@ -777,4 +784,13 @@ func (s *Sampler) claudeTitle(sessionID string) string {
 		t.title = ai
 	}
 	return t.title
+}
+
+func (s *Sampler) project(cwd string) Project {
+	if p, ok := s.projects[cwd]; ok {
+		return p
+	}
+	p := resolveProject(cwd)
+	s.projects[cwd] = p
+	return p
 }

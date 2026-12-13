@@ -39,6 +39,8 @@ app-server is shared.
   variable stops that walk, which keeps your own shells out.
 * As a last resort, a Codex tool run is matched to the one recently active
   thread whose working directory contains its own; such chats are marked ◌.
+* Chat titles: names you gave a chat win (Codex's thread name, a Claude
+  rename), then the agent's generated title.
 * Chats stay listed, idle, for 3 minutes after their last process exits, so
   Codex threads don't blink out between tool runs.
 * Codex thread titles, models and token counts come from
@@ -141,7 +143,8 @@ log. Headless: `ainspect guardian` (`--watch` to only assess),
 
 `↑↓`/wheel select · `enter`/double-click go · `o` chat log / process output ·
 `t` inline process trees ·
-`tab` process pane · `s` scheduling columns · `a` pin/unpin · `z` pause/resume the chat (or, in the process pane, the
+`tab` process pane · `s` scheduling columns · `a` pin/unpin · `P` group
+chats by project (git repository; worktrees count as their repository) · `z` pause/resume the chat (or, in the process pane, the
 process and its subtree) · `←→`, `c m d n p r` or click a header to sort ·
 `f` freeze row order while values keep updating · `G` guardian · `l` guardian
 view · `/` filter · `h` hosts ·
