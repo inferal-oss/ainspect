@@ -234,15 +234,30 @@ func (s *Sampler) inferByCWD(ctx context.Context, byPID map[int]*proc.Info, owne
 	}
 }
 
-// markEnded confirms the chats harnesses report ended. A chat still
-// anchored to a live host of its harness (a one-off `claude -p`) has not
-// ended, and a chat must be reported ended twice in a row, so a registry
-// read that races a rewrite can't turn a live chat into leftovers. Ended
-// chats get their resume command and their processes' listening ports.
+// markEnded decides which chats have ended: their agent exited while
+// processes it started still run. A harness may say so itself (Claude's
+// registry knows every live session). Otherwise a chat known only from
+// its session variable has ended when no process of its harness is alive
+// at all (no agent, host or desktop app): while one is, a tool process
+// that merely daemonized can't be told from a leftover. Either way a chat
+// still anchored to a live host of its harness (a one-off `claude -p`) has
+// not ended, and it must be found ended twice in a row, so a registry read
+// that races a rewrite can't turn a live chat into leftovers. Ended chats
+// get their resume command and their processes' listening ports.
 func (s *Sampler) markEnded(groups map[string]*Group, byPID map[int]*proc.Info) {
+	alive := map[string]bool{} // harnesses with a live agent, host or app
+	for _, g := range groups {
+		if (g.Kind != KindChat || g.RootIsAgent) && len(g.Procs) > 0 {
+			alive[g.Agent] = true
+		}
+	}
 	prev := s.ended
 	s.ended = map[string]bool{}
 	for key, g := range groups {
+		if !g.Ended && g.Kind == KindChat && !g.Idle && !g.RootIsAgent && !alive[g.Agent] {
+			_, synced := s.synced[key]
+			g.Ended = !synced
+		}
 		if !g.Ended {
 			continue
 		}

@@ -212,3 +212,29 @@ func TestEndedChats(t *testing.T) {
 		t.Fatal("a chat anchored to a live host is not ended")
 	}
 }
+
+// TestEndedWhenNoAgentIsAlive: for a harness that can't say which sessions
+// are live, a chat known only from its session variable has ended once no
+// process of that harness is alive at all, never while one is.
+func TestEndedWhenNoAgentIsAlive(t *testing.T) {
+	s := NewSamplerWith([]harness.Harness{hostHarness()})
+	leftover := func() *Group {
+		return &Group{Key: "hosty:T", Agent: "hosty", Kind: KindChat, ID: "T", Procs: []*Proc{{PID: 90}}}
+	}
+	host := &Group{Key: "host:70", Agent: "hosty", Kind: KindHost, ID: "70", Procs: []*Proc{{PID: 70}}}
+	for i := 0; i < 2; i++ {
+		gs := map[string]*Group{"hosty:T": leftover(), "host:70": host}
+		s.markEnded(gs, map[int]*proc.Info{})
+		if gs["hosty:T"].Ended {
+			t.Fatal("ended while an agent process of the harness is alive")
+		}
+	}
+	var g *Group
+	for i := 0; i < 2; i++ {
+		g = leftover()
+		s.markEnded(map[string]*Group{"hosty:T": g}, map[int]*proc.Info{})
+	}
+	if !g.Ended || g.Status != "ended" {
+		t.Fatalf("leftover with no agent alive %+v", g)
+	}
+}

@@ -45,6 +45,9 @@ type Description struct {
 	SessionEnv []string `json:"session_env"`
 	// Hosts are processes that serve several sessions (servers, apps).
 	Hosts []HostMatch `json:"hosts"`
+	// Resume reopens an ended session in a terminal; "{id}" in any
+	// argument is replaced by the session ID.
+	Resume []string `json:"resume"`
 }
 
 // HostMatch recognises a harness's shared process by executable.
@@ -69,6 +72,9 @@ type Session struct {
 	Transcript *Transcript `json:"transcript"`
 	Goto       *Goto       `json:"goto"`
 	Subagents  []Subagent  `json:"subagents"`
+	// Ended marks a session whose agent has exited while processes it
+	// started still run.
+	Ended bool `json:"ended"`
 }
 
 // Transcript points at a session's log.
