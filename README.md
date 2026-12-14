@@ -160,7 +160,10 @@ Qwen Code report usage but no limits, so their chats are compared by usage
 at list price (pi and omp record their own cost). The first run reads a week of
 transcripts; later ones read only what was added.
 
-`ainspect burn` breaks the last day down (`--hours` for another span).
+`ainspect burn` breaks the last day down. `--since` takes another span or a
+moment as you'd say it: `3h`, `5 days`, `a few weeks`, `yesterday`,
+`monday`, `9am`, `dec 10`. Usage is kept for 8 days, so it covers at most
+that.
 Every step re-sends the chat's whole context, so a step's cost is mostly its
 context size, whatever the step does. It shows:
 

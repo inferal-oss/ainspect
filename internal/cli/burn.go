@@ -27,7 +27,7 @@ func burnCmd() *cobra.Command {
 		report bool
 		agents []string
 		top    int
-		hours  int
+		since  string
 	)
 	cmd := &cobra.Command{
 		Use:   "burn [chat]",
@@ -44,8 +44,9 @@ goes to its chat. --report prints the report instead, as does --json or
 output that isn't a terminal.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if hours < 1 {
-				return fmt.Errorf("--hours must be at least 1, not %d", hours)
+			from, err := burnSince(since)
+			if err != nil {
+				return err
 			}
 			t := usage.NewTracker(all.Default()).Only(agents...)
 			if !asJSON && !report && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
@@ -53,10 +54,13 @@ output that isn't a terminal.`,
 				if len(args) == 1 {
 					focus = args[0]
 				}
-				return runBurnBrowser(cmd.Context(), t, hours, focus)
+				return runBurnBrowser(cmd.Context(), t, from, focus)
 			}
 			r := t.Refresh(cmd.Context(), time.Now())
-			span := time.Duration(hours) * time.Hour
+			span, note := burnSpan(from, r.At)
+			if note != "" {
+				fmt.Fprintln(os.Stderr, note)
+			}
 			var as []*usage.Analysis
 			for _, agent := range r.Agents() {
 				as = append(as, r.Analyze(agent, span))
@@ -92,8 +96,30 @@ output that isn't a terminal.`,
 	cmd.Flags().BoolVar(&report, "report", false, "print the report instead of browsing it")
 	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
 	cmd.Flags().IntVarP(&top, "top", "n", 8, "chats to list per agent (0 for all)")
-	cmd.Flags().IntVar(&hours, "hours", 24, "hours the breakdown covers")
+	cmd.Flags().StringVar(&since, "since", "24h", "what the breakdown covers: 3h, 5 days, a few weeks, yesterday, monday, 9am, dec 10…")
 	return cmd
+}
+
+// burnSince reads --since.
+func burnSince(s string) (format.Since, error) {
+	since, err := format.ParseSince(s, time.Now())
+	if err != nil {
+		return since, fmt.Errorf("--since: %w", err)
+	}
+	return since, nil
+}
+
+// burnSpan is the span since from, as of now, within the usage kept; note
+// says when it was cut short.
+func burnSpan(from format.Since, now time.Time) (time.Duration, string) {
+	span := now.Sub(from.From(now))
+	if span > usage.Keep {
+		return usage.Keep, fmt.Sprintf("ainspect keeps %s of usage, so this covers the %s", format.Span(usage.Keep), format.Span(usage.Keep))
+	}
+	if span < time.Minute {
+		return time.Minute, ""
+	}
+	return span, ""
 }
 
 // named lists the chats whose titles are shown: those listed, changed or

@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/inferal-oss/ainspect/internal/format"
 	"github.com/inferal-oss/ainspect/internal/harness"
 	"github.com/inferal-oss/ainspect/internal/usage"
 )
@@ -24,12 +25,12 @@ func TestBurnBrowser(t *testing.T) {
 	}
 	evs = append(evs, step("edits", harness.StepEdit, now.Add(-5*time.Minute)))
 	r := usage.Build("x", evs, nil, now)
-	m := &burnModel{open: map[string]bool{}, width: 160, height: 60, hours: 24}
+	m := &burnModel{open: map[string]bool{}, width: 160, height: 60, since: format.Since{Span: 24 * time.Hour}}
 	m.Update(burnLoaded{as: []*usage.Analysis{r.Analyze("x", 24*time.Hour)}, names: map[string]harness.Session{
 		"x:waits": {Title: "the waiting chat"}, "x:edits": {Title: "the editing chat"}}, at: now})
 
 	out := ansi.Strip(m.render())
-	for _, want := range []string{"WHERE IT GOES", "▸ waiting", "the waiting chat", "the editing chat", "HINTS"} {
+	for _, want := range []string{"WHERE IT GOES", "▸ waiting", "the waiting chat", "the editing chat", "WORTH A LOOK"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("%q missing:\n%s", want, out)
 		}
@@ -71,7 +72,16 @@ func TestBurnBrowser(t *testing.T) {
 		t.Fatalf("left went to %+v", c)
 	}
 	m.key("+")
-	if m.hours != 48 {
-		t.Errorf("span %dh after +, want 48", m.hours)
+	if m.since.Span != 48*time.Hour {
+		t.Errorf("span %v after +, want 48h", m.since)
+	}
+	m.key("-")
+	m.key("-")
+	if m.since.Span != 12*time.Hour {
+		t.Errorf("span %v after - -, want 12h", m.since)
+	}
+	m.since = format.Since{Span: 5 * time.Hour} // between steps: + goes to the next longer
+	if m.key("+"); m.since.Span != 6*time.Hour {
+		t.Errorf("span %v after + from 5h, want 6h", m.since)
 	}
 }
