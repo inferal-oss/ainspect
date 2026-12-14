@@ -39,7 +39,8 @@ which chats take it, each with the agents it spawned and its goal.
 
 Given a chat (an ID prefix or words of its title), explains that one.
 
-On a terminal it opens a live browser, refreshed every minute (--every):
+On a terminal it opens a live browser, refreshed as the transcripts change
+(or every minute where they can't be watched; --every sets how often):
 a tab per agent, its chats ranked by burn on the left and the story of the
 one selected on the right. --report prints the report once instead, as does
 --json or output that isn't a terminal.`,
@@ -51,7 +52,7 @@ one selected on the right. --report prints the report once instead, as does
 			}
 			t := usage.NewTracker(all.Default()).Only(agents...)
 			if !asJSON && !report && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
-				if every < 5*time.Second {
+				if every != 0 && every < 5*time.Second {
 					return fmt.Errorf("--every %v is too often; use 5s or more", every)
 				}
 				focus := ""
@@ -99,7 +100,7 @@ one selected on the right. --report prints the report once instead, as does
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	cmd.Flags().BoolVar(&report, "report", false, "print the report instead of browsing it")
 	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
-	cmd.Flags().DurationVar(&every, "every", burnEvery, "how often the browser refreshes (at least 5s)")
+	cmd.Flags().DurationVar(&every, "every", 0, "how often the browser refreshes (at least 5s); by default as transcripts change, or every minute")
 	cmd.Flags().IntVarP(&top, "top", "n", 8, "chats to list per agent (0 for all)")
 	cmd.Flags().StringVar(&since, "since", "24h", "what the breakdown covers: 3h, 5 days, a few weeks, yesterday, monday, 9am, dec 10…")
 	return cmd

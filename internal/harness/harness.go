@@ -191,6 +191,14 @@ type GoalReporter interface {
 	Goals(ctx context.Context) map[string]Goal
 }
 
+// UsageWatcher is implemented by usage reporters that read local files,
+// so a viewer can refresh when they change instead of polling.
+type UsageWatcher interface {
+	// UsagePaths lists what to watch: the directories new logs appear in
+	// and the logs being written now.
+	UsagePaths() []string
+}
+
 // LimitReporter is implemented by harnesses that know their account's
 // usage limits.
 type LimitReporter interface {
