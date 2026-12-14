@@ -23,6 +23,7 @@ import (
 func burnCmd() *cobra.Command {
 	var (
 		asJSON bool
+		agents []string
 		top    int
 		hours  int
 	)
@@ -36,7 +37,10 @@ which chats take it, each with the agents it spawned and its goal.
 Given a chat (an ID prefix or words of its title), explains that one.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t := usage.NewTracker(all.Default())
+			if hours < 1 {
+				return fmt.Errorf("--hours must be at least 1, not %d", hours)
+			}
+			t := usage.NewTracker(all.Default()).Only(agents...)
 			r := t.Refresh(cmd.Context(), time.Now())
 			span := time.Duration(hours) * time.Hour
 			var as []*usage.Analysis
@@ -71,6 +75,7 @@ Given a chat (an ID prefix or words of its title), explains that one.`,
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
 	cmd.Flags().IntVarP(&top, "top", "n", 8, "chats to list per agent (0 for all)")
 	cmd.Flags().IntVar(&hours, "hours", 24, "hours the breakdown covers")
 	return cmd
@@ -435,11 +440,16 @@ func findFamily(as []*usage.Analysis, names map[string]harness.Session, q string
 		a *usage.Analysis
 		f *usage.Family
 	}
+	// An exact ID wins; otherwise the query must name one chat, by ID
+	// prefix or words of its title.
 	var hits []hit
 	for _, a := range as {
 		for _, f := range a.Families {
+			if strings.ToLower(f.ID) == q {
+				return a, f, nil
+			}
 			title := strings.ToLower(familyName(f, names))
-			if strings.HasPrefix(f.ID, q) || strings.Contains(title, q) {
+			if strings.HasPrefix(strings.ToLower(f.ID), q) || strings.Contains(title, q) {
 				hits = append(hits, hit{a, f})
 			}
 		}
@@ -447,7 +457,7 @@ func findFamily(as []*usage.Analysis, names map[string]harness.Session, q string
 	switch {
 	case len(hits) == 0:
 		return nil, nil, fmt.Errorf("no chat with usage matches %q", q)
-	case len(hits) > 1 && !strings.HasPrefix(hits[0].f.ID, q):
+	case len(hits) > 1:
 		var opts []string
 		for _, h := range hits[:min(len(hits), 5)] {
 			opts = append(opts, shortID(h.f.ID)+" "+familyName(h.f, names))

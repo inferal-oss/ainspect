@@ -6,13 +6,14 @@ import (
 	"time"
 
 	"github.com/inferal-oss/ainspect/internal/harness"
+	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
 // limitHistory keeps each limit's answers, so the history grows as
 // ainspect polls.
 type limitHistory struct {
 	mu     sync.Mutex
-	byName map[string]*harness.Limit
+	byName map[string]*harness.Limit // by account and name
 }
 
 // Usage runs "usage <since>" for plugins that declare it.
@@ -30,7 +31,8 @@ func (h *Harness) Usage(ctx context.Context, since time.Time) []harness.UsageEve
 	for _, e := range out.Usage {
 		evs = append(evs, harness.UsageEvent{Session: e.Session, Time: e.Time, Model: e.Model, Input: e.Input,
 			CacheWrite: e.CacheWrite, CacheRead: e.CacheRead, Output: e.Output, Cost: e.Cost,
-			Context: e.Context, ContextWindow: e.ContextWindow, Parent: e.Parent, Steps: e.Steps, Kind: e.Kind, Repeats: e.Repeats})
+			Context: e.Context, ContextWindow: e.ContextWindow, Parent: e.Parent, Steps: e.Steps, Kind: e.Kind, Repeats: e.Repeats,
+			ContextTotal: e.Context * max(e.Steps, 1), Large: e.Context > usage.LargeContext})
 	}
 	return evs
 }
@@ -58,14 +60,15 @@ func (h *Harness) Limits(ctx context.Context) ([]harness.Limit, error) {
 		if lim.Account == "" {
 			lim.Account = h.Name()
 		}
-		if cur := lh.byName[l.Name]; cur != nil {
+		k := lim.Account + "\x00" + lim.Name
+		if cur := lh.byName[k]; cur != nil {
 			lim.Points = cur.Points
 		}
 		lim.Points = append(lim.Points, harness.LimitPoint{Time: now, UsedPct: l.UsedPct})
 		if n := len(lim.Points); n > 2000 {
 			lim.Points = lim.Points[n-2000:]
 		}
-		lh.byName[l.Name] = &lim
+		lh.byName[k] = &lim
 	}
 	res := make([]harness.Limit, 0, len(lh.byName))
 	for _, l := range lh.byName {

@@ -195,9 +195,12 @@ func codexLimit(id string, w *rateWindow, at time.Time) (harness.Limit, bool) {
 	if id != "" && id != "codex" {
 		name = id + " " + name
 	}
-	return harness.Limit{Account: "codex", Name: name, Window: window, ResetsAt: time.Unix(w.ResetsAt, 0),
-		External: id != "" && id != "codex",
-		Points:   []harness.LimitPoint{{Time: at, UsedPct: w.UsedPct}}}, true
+	lim := harness.Limit{Account: "codex", Name: name, Window: window, External: id != "" && id != "codex",
+		Points: []harness.LimitPoint{{Time: at, UsedPct: w.UsedPct}}}
+	if w.ResetsAt > 0 { // older Codex versions don't say
+		lim.ResetsAt = time.Unix(w.ResetsAt, 0)
+	}
+	return lim, true
 }
 
 // windowName names a limit by its window: "weekly", "5h", "30d".

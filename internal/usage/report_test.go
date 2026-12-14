@@ -127,3 +127,29 @@ func TestContextHistory(t *testing.T) {
 		t.Errorf("context %d, want the latest, 100", s.Context)
 	}
 }
+
+// Usage is kept per minute, stamped with the minute's start: the minute
+// after a reading taken mid-minute is new usage, not part of the reading.
+func TestReportCountsTheMinuteAfterAReading(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 5, 0, 0, time.UTC)
+	reading := time.Date(2026, 12, 13, 12, 0, 30, 0, time.UTC)
+	evs := []harness.UsageEvent{
+		{Session: "a", Time: reading.Add(-time.Hour), Model: "sonnet", Output: 1_000_000},                        // $15: 10%
+		{Session: "a", Time: reading.Truncate(time.Minute).Add(time.Minute), Model: "sonnet", Output: 1_000_000}, // 12:01
+	}
+	lim := harness.Limit{Name: "weekly", Window: Weekly, ResetsAt: now.Add(24 * time.Hour),
+		Points: []harness.LimitPoint{{Time: reading, UsedPct: 10}}}
+	if m := Build("x", evs, []harness.Limit{lim}, now).Primary("x"); m == nil || !near(m.UsedPct, 20) {
+		t.Fatalf("used %+v, want 20%%", m)
+	}
+}
+
+func TestAnalyzeWithoutASpan(t *testing.T) {
+	now := time.Now()
+	r := Build("x", []harness.UsageEvent{{Session: "a", Time: now.Add(-time.Minute), Model: "sonnet", Output: 1000}}, nil, now)
+	for _, span := range []time.Duration{0, -time.Hour} {
+		if a := r.Analyze("x", span); a.Span != time.Hour || len(a.Families) != 1 || math.IsNaN(a.Families[0].StepsPerHour) {
+			t.Errorf("span %v: %+v", span, a)
+		}
+	}
+}

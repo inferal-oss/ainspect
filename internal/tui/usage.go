@@ -36,8 +36,16 @@ func (m *model) refreshUsage() tea.Cmd {
 }
 
 // usageDue reports whether the usage report is old enough to refresh.
+// Usage is read only while something shows it: reading it means reading a
+// week of transcripts and, for Claude, Claude Code's sign-in from the
+// keychain.
 func (m *model) usageDue() bool {
-	return m.tracker != nil && !m.usageBusy && (m.usage == nil || time.Since(m.usage.At) >= usageEvery)
+	return m.usageOn() && m.tracker != nil && !m.usageBusy && (m.usage == nil || time.Since(m.usage.At) >= usageEvery)
+}
+
+// usageOn reports whether a column or the sort needs usage.
+func (m *model) usageOn() bool {
+	return m.showLimit || m.showContext || m.opts.Sort == "limit" || m.opts.Sort == "context"
 }
 
 // applyUsage copies each chat's take of its agent's primary limit and its
@@ -85,7 +93,7 @@ func (m *model) limitCell(g *monitor.Group) string {
 // "claude weekly 62% +2.4%/h".
 func (m *model) limitsSummary() string {
 	if m.usage == nil {
-		if m.tracker != nil {
+		if m.usageOn() {
 			return styleDim.Render("reading usage…")
 		}
 		return ""

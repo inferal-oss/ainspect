@@ -55,3 +55,22 @@ func TestUsageColumns(t *testing.T) {
 		t.Fatalf("columns still shown after u and w:\n%s", out)
 	}
 }
+
+// Usage, and with it Claude Code's sign-in from the keychain, is read only
+// while a column or the sort shows it.
+func TestUsageReadOnlyWhenShown(t *testing.T) {
+	m := &model{tracker: usage.NewTracker(nil), opts: Options{Sort: "cpu"}}
+	if m.usageDue() {
+		t.Fatal("usage due with its columns off")
+	}
+	if m.limitsSummary() != "" {
+		t.Fatal("title reads usage with its columns off")
+	}
+	for _, on := range []func(){func() { m.showLimit = true }, func() { m.showContext = true }, func() { m.opts.Sort = "limit" }} {
+		m.showLimit, m.showContext, m.opts.Sort = false, false, "cpu"
+		on()
+		if !m.usageDue() {
+			t.Errorf("usage not due with %+v", m.opts)
+		}
+	}
+}

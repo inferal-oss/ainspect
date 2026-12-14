@@ -201,7 +201,7 @@ the longest it finds.
 | `used_pct` | How much of it is used, 0 to 100. |
 | `model` | The limit counts only models whose name contains this. |
 | `external` | The limit is spent outside your sessions (other apps): shown, not split by session. |
-| `account` | Optional: harnesses reporting the same account share limits. |
+| `account` | Optional: the account the limit belongs to, when a plugin reports several (default: the plugin's name). Limits are kept per account and name. |
 
 ### Transcript format
 

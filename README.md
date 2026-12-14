@@ -127,8 +127,8 @@ cover any of them.
 | `ainspect pin <chat>` / `unpin` | Pin to CPUs (Linux `--cpus 0-3`; macOS: efficiency cores) |
 | `ainspect guardian [--watch]` | Run the guardian without the UI |
 | `ainspect guardian log` / `restore` | Review and undo what the guardian did |
-| `ainspect usage [--json]` | Usage limits and the chats taking most of them this window |
-| `ainspect burn [chat]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
+| `ainspect usage [-a agent] [--json]` | Usage limits and the chats taking most of them this window |
+| `ainspect burn [chat] [-a agent]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
 | `ainspect agents` | List built-in harnesses and plugins |
 
 `<chat>` is a session ID prefix, the PID of any of its processes, or a few
@@ -148,8 +148,12 @@ window's local usage adds up to what the provider reports as used. Usage on
 other machines or in other apps makes local chats look a little costlier.
 Codex records its limits in its own logs. Claude's come from the endpoint
 behind Claude Code's `/usage`, read with Claude Code's sign-in: from the
-keychain on macOS, where macOS asks once, or from
-`~/.claude/.credentials.json`. ainspect never renews the token. pi, omp and
+keychain on macOS or from `~/.claude/.credentials.json`. The live view
+reads usage, and with it the keychain, only while LIMIT/H, CONTEXT 3H or a
+limit or context sort is on. It reads the keychain at most once an hour,
+and never again until restarted if macOS was refused. `--agent codex` (or
+any other agent) keeps `usage` and `burn` from reading the others at all.
+ainspect never renews the token. pi, omp and
 Qwen Code report usage but no limits, so their chats are compared by usage
 at list price (pi and omp record their own cost). The first run reads a week of
 transcripts; later ones read only what was added.
@@ -270,8 +274,8 @@ session by working directory, and marked `◌`.
 Titles, models, token counts and transcripts come from each harness's own
 files and databases, opened read-only. ainspect reads only the session
 variables from other processes' environments, sends nothing over the network
-except one request every few minutes for your Claude account's usage
-limits, with Claude Code's own sign-in, and acts on processes only when you, or the armed
+except, while usage limits are shown, one request every few minutes for
+your Claude account's usage limits, with Claude Code's own sign-in, and acts on processes only when you, or the armed
 guardian, ask it to.
 
 </details>

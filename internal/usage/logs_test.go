@@ -94,3 +94,49 @@ func TestLogsFollowAndCache(t *testing.T) {
 }
 
 func fmtSscan(s string, v any) (int, error) { return fmt.Sscan(s, v) }
+
+// A parser's open step (the last message of a log) counts without being
+// committed: it is reported again, once complete, by the parser.
+func TestLogsCountThePendingStep(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	os.WriteFile(path, []byte("60 1\n"), 0o644)
+	// The parser holds every line's step open until the next line.
+	parse := func(line []byte, state *string) (*harness.UsageEvent, []harness.Limit) {
+		var prev *harness.UsageEvent
+		if *state != "" {
+			var sec, n int64
+			fmtSscan(strings.Fields(*state)[0], &sec)
+			fmtSscan(strings.Fields(*state)[1], &n)
+			prev = &harness.UsageEvent{Time: time.Unix(sec, 0), Model: "m", Output: n}
+		}
+		*state = string(line)
+		return prev, nil
+	}
+	pending := func(state string) *harness.UsageEvent {
+		var sec, n int64
+		fmtSscan(strings.Fields(state)[0], &sec)
+		fmtSscan(strings.Fields(state)[1], &n)
+		return &harness.UsageEvent{Time: time.Unix(sec, 0), Model: "m", Output: n}
+	}
+	src := Source{Session: func(string) string { return "s1" }, Parse: parse, Pending: pending}
+	total := func(l *Logs) (n int64) {
+		for _, e := range l.Events(time.Unix(0, 0)) {
+			n += e.Output
+		}
+		return n
+	}
+	l := OpenLogs("pending", 1)
+	l.Update([]string{path}, src)
+	if n := total(l); n != 1 {
+		t.Fatalf("total %d, want 1 (the open step)", n)
+	}
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("120 2\n")
+	f.Close()
+	l.Update([]string{path}, src)
+	if n := total(l); n != 3 {
+		t.Fatalf("total %d, want 3 (the step once, the next one open)", n)
+	}
+}

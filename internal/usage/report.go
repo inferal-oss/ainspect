@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -102,6 +103,22 @@ func NewTracker(hs []harness.Harness) *Tracker {
 			t.hs = append(t.hs, h)
 		}
 	}
+	return t
+}
+
+// Only limits the tracker to the named agents (all when none are named),
+// so that asking about one agent reads nothing of the others.
+func (t *Tracker) Only(agents ...string) *Tracker {
+	if len(agents) == 0 {
+		return t
+	}
+	var hs []harness.Harness
+	for _, h := range t.hs {
+		if slices.Contains(agents, h.Name()) {
+			hs = append(hs, h)
+		}
+	}
+	t.hs = hs
 	return t
 }
 
@@ -285,7 +302,10 @@ func meter(agent string, lim harness.Limit, cost func(model string, from, to tim
 		m.Estimated = true
 		m.UsedPct = cost(lim.Model, m.ResetsAt.Add(-m.Window), now) * m.PctPerDollar
 	} else {
-		m.UsedPct += cost(lim.Model, last.Time.Add(time.Minute), now) * m.PctPerDollar
+		// Usage is kept per minute, stamped with the minute's start: the
+		// reading's own minute went into the calibration, and the next one
+		// on is new.
+		m.UsedPct += cost(lim.Model, last.Time.Truncate(time.Minute).Add(time.Minute), now) * m.PctPerDollar
 	}
 	m.UsedPct = min(m.UsedPct, 100)
 	m.Rate = cost(lim.Model, now.Add(-time.Hour), now) * m.PctPerDollar

@@ -23,32 +23,52 @@ func TestParseUsageReportsWholeSteps(t *testing.T) {
 		return e
 	}
 	// A message's lines repeat its usage; its tool call comes in a later
-	// block. The step is reported, once, when the next entry begins.
+	// block. The step is reported, once, when the next message begins.
 	if e := step(line("m1", `{"type":"thinking"}`)); e != nil {
 		t.Fatalf("reported before the message was complete: %+v", e)
 	}
 	if e := step(line("m1", bash("cargo build"))); e != nil {
 		t.Fatalf("repeated line reported: %+v", e)
 	}
-	e := step(user)
+	if e := step(user); e != nil {
+		t.Fatalf("a tool result closed the message: %+v", e)
+	}
+	if p := pendingUsage(state); p == nil || p.Kind != harness.StepRun || p.CacheRead != 2000 {
+		t.Fatalf("pending step %+v", p)
+	}
+	e := step(line("m2", bash("sleep 30")))
 	if e == nil || e.Input != 4 || e.CacheWrite != 100 || e.CacheRead != 2000 || e.Output != 50 || e.Context != 2104 ||
 		e.Steps != 1 || e.Kind != harness.StepRun || e.Repeats != 0 {
 		t.Fatalf("step %+v", e)
 	}
-	step(line("m2", bash("sleep 30")))
-	if e := step(user); e == nil || e.Kind != harness.StepWait {
+	step(user)
+	if e := step(line("m3", bash("cargo build"))); e == nil || e.Kind != harness.StepWait {
 		t.Fatalf("sleep: %+v", e)
 	}
-	step(line("m3", bash("cargo build")))
-	if e := step(user); e == nil || e.Repeats != 1 {
+	if e := step(line("m4", `{"type":"text","text":"done"}`)); e == nil || e.Repeats != 1 {
 		t.Fatalf("repeat not seen: %+v", e)
 	}
-	step(line("m4", `{"type":"text","text":"done"}`))
-	if e := step(user); e == nil || e.Kind != harness.StepReply {
-		t.Fatalf("reply: %+v", e)
+	if p := pendingUsage(state); p == nil || p.Kind != harness.StepReply {
+		t.Fatalf("reply: %+v", p)
 	}
-	if e := step(user); e != nil {
-		t.Fatalf("nothing pending, yet %+v", e)
+	if got := pendingUsage(state); got == nil {
+		t.Fatal("pendingUsage consumed the step")
+	}
+
+	// Parallel tool calls: their results come between the message's
+	// blocks, and a block may even arrive after the next message began.
+	state = ""
+	steps := 0
+	var read int64
+	for _, l := range [][]byte{line("p1", bash("ls")), user, line("p1", bash("pwd")), user,
+		line("p2", bash("ls")), line("p1", bash("date")), line("p3", `{"type":"text","text":"ok"}`)} {
+		if e := step(l); e != nil {
+			steps++
+			read += e.CacheRead
+		}
+	}
+	if steps != 2 || read != 4000 {
+		t.Errorf("parallel calls: %d steps, %d read; want 2 steps (p1, p2), 4000", steps, read)
 	}
 	if got := subagentOf("/c/projects/p/abc/subagents/agent-1.jsonl"); got != "abc/agent-1" {
 		t.Errorf("subagent session %q", got)

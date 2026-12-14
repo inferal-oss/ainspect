@@ -52,6 +52,8 @@ type logFile struct {
 	Offset  int64    `json:"offset"`
 	State   string   `json:"state,omitempty"`
 	Buckets []bucket `json:"buckets,omitempty"`
+
+	pending *harness.UsageEvent // the step the parser holds open, not yet in Buckets
 }
 
 // bucket is one minute of one file's steps of one model and kind, with
@@ -126,6 +128,9 @@ func (l *Logs) Update(paths []string, src Source) {
 	for _, p := range paths {
 		if l.update(p, src) {
 			l.dirty = true
+		}
+		if f := l.files[p]; f != nil && src.Pending != nil && f.State != "" {
+			f.pending = src.Pending(f.State)
 		}
 	}
 }
@@ -263,6 +268,13 @@ func (l *Logs) Events(since time.Time) []harness.UsageEvent {
 				Context: b.Ctx, ContextWindow: b.Win, Steps: b.Steps, Kind: b.Kind, Repeats: b.Reps,
 				ContextTotal: b.CtxT, Large: b.Large})
 		}
+		if e := f.pending; e != nil && e.Time.Unix()/60 >= from {
+			p := *e
+			p.Session, p.Parent = f.Session, f.Parent
+			p.Steps = max(p.Steps, 1)
+			p.ContextTotal, p.Large = p.Context*p.Steps, p.Context > LargeContext
+			out = append(out, p)
+		}
 	}
 	return out
 }
@@ -328,12 +340,22 @@ func (l *Logs) Save() error {
 	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
 		return err
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// A temporary file of its own: ainspect processes running side by
+	// side save the same cache.
+	tmp, err := os.CreateTemp(filepath.Dir(l.path), filepath.Base(l.path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		return err
+	_, werr := tmp.Write(b)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), l.path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+		return werr
 	}
 	l.dirty = false
 	return nil
@@ -360,6 +382,10 @@ type Source struct {
 	Session  func(path string) string // the session a file belongs to
 	Parent   func(path string) string // the session that spawned it, if known from the path
 	Parse    Parser
+	// Pending, if set, reports the step a file's parser still holds open
+	// (from its state): the last message of a log is otherwise never
+	// complete. It is counted without being committed.
+	Pending func(state string) *harness.UsageEvent
 }
 
 // Follower keeps a harness's Logs current, reading new lines at most every

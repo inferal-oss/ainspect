@@ -99,6 +99,7 @@ type Hint struct {
 // Analyze explains an agent's burn over the last span. It needs the
 // report to have been built from the agent's events (Refresh or Build).
 func (r *Report) Analyze(agent string, span time.Duration) *Analysis {
+	span = max(span, time.Hour)
 	evs := r.events[agent]
 	now := r.At
 	a := &Analysis{Agent: agent, At: now, Unit: "$", Span: span, Kinds: map[string]float64{}, Meter: r.Primary(agent)}

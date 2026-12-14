@@ -22,6 +22,10 @@ import (
 // usageURL is where Claude Code's /usage reads the account's limits.
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
 
+// keychainEvery is how often the keychain may be read for a renewed
+// token: macOS may ask the user on every read.
+const keychainEvery = time.Hour
+
 // limitsEvery is how often the limits are fetched; they move slowly.
 const limitsEvery = 5 * time.Minute
 
@@ -39,6 +43,11 @@ type limits struct {
 	byName  map[string]*harness.Limit
 	err     error
 	token   oauthToken
+	// noKeychain is set once the keychain refused or failed: macOS asks
+	// the user on a read, and a denial must not ask again every few
+	// minutes. The credentials file is still tried.
+	noKeychain bool
+	keychainAt time.Time // the last keychain read: at most one an hour
 }
 
 type oauthToken struct {
@@ -67,7 +76,11 @@ func (h *Harness) Limits(ctx context.Context) ([]harness.Limit, error) {
 
 func (l *limits) fetch(ctx context.Context) error {
 	if l.token.AccessToken == "" || time.Now().UnixMilli() >= l.token.ExpiresAt {
-		tok, err := readToken(ctx, l.dir)
+		keychain := !l.noKeychain && time.Since(l.keychainAt) >= keychainEvery
+		if keychain {
+			l.keychainAt = time.Now()
+		}
+		tok, err := readToken(ctx, l.dir, keychain, &l.noKeychain)
 		if err != nil {
 			return err
 		}
@@ -168,19 +181,32 @@ func parseLimits(body []byte, at time.Time) ([]harness.Limit, error) {
 }
 
 // readToken reads Claude Code's OAuth token: from the keychain on macOS
-// (where macOS may ask once whether ainspect may read it), else from
-// .credentials.json in Claude's directory.
-func readToken(ctx context.Context, dir string) (oauthToken, error) {
+// (where macOS may ask whether ainspect may read it), else from
+// .credentials.json in Claude's directory. The keychain is read only when
+// keychain is set; a read that fails sets *noKeychain, and the keychain is
+// not asked again.
+func readToken(ctx context.Context, dir string, keychain bool, noKeychain *bool) (oauthToken, error) {
 	var tries []func() ([]byte, error)
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" && keychain {
 		tries = append(tries, func() ([]byte, error) {
 			ctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // macOS may be asking the user
 			defer cancel()
-			return exec.CommandContext(ctx, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w").Output()
+			b, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w").Output()
+			if err != nil {
+				*noKeychain = true
+			}
+			return b, err
 		})
 	}
 	tries = append(tries, func() ([]byte, error) { return os.ReadFile(filepath.Join(dir, ".credentials.json")) })
 	var errs []error
+	switch {
+	case runtime.GOOS != "darwin" || keychain:
+	case *noKeychain:
+		errs = append(errs, errors.New("the keychain refused it; ainspect asks again when restarted"))
+	default:
+		errs = append(errs, errors.New("the keychain is read at most once an hour"))
+	}
 	for _, try := range tries {
 		b, err := try()
 		if err != nil {

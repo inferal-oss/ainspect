@@ -22,6 +22,7 @@ import (
 func usageCmd() *cobra.Command {
 	var (
 		asJSON bool
+		agents []string
 		top    int
 	)
 	cmd := &cobra.Command{
@@ -39,7 +40,7 @@ by their usage at list prices.
 The first run reads the past week of transcripts, which can take a while;
 later runs read only what was added.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			t := usage.NewTracker(all.Default())
+			t := usage.NewTracker(all.Default()).Only(agents...)
 			r := t.Refresh(cmd.Context(), time.Now())
 			ranked := map[string][]*usage.Session{}
 			var all []*usage.Session
@@ -68,6 +69,7 @@ later runs read only what was added.`,
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
 	cmd.Flags().IntVarP(&top, "top", "n", 10, "chats to list per agent (0 for all)")
 	return cmd
 }

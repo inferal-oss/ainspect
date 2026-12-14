@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 )
 
 // usageVersion invalidates the usage cache when parseUsage changes.
-const usageVersion = 3
+const usageVersion = 4
 
 // newUsage follows the transcripts, subagents' included (each its own
 // session, spawned by the one it belongs to): every assistant message
@@ -21,9 +22,9 @@ const usageVersion = 3
 func newUsage(dir string) *usage.Follower {
 	projects := filepath.Join(dir, "projects")
 	return usage.NewFollower("claude", usageVersion,
-		usage.Source{Patterns: []string{filepath.Join(projects, "*", "*.jsonl")}, Session: sessionOf, Parse: parseUsage},
+		usage.Source{Patterns: []string{filepath.Join(projects, "*", "*.jsonl")}, Session: sessionOf, Parse: parseUsage, Pending: pendingUsage},
 		usage.Source{Patterns: []string{filepath.Join(projects, "*", "*", "subagents", "*.jsonl")},
-			Session: subagentOf, Parent: parentOf, Parse: parseUsage})
+			Session: subagentOf, Parent: parentOf, Parse: parseUsage, Pending: pendingUsage})
 }
 
 // Usage reports token usage per session.
@@ -59,11 +60,15 @@ type usageLine struct {
 	} `json:"message"`
 }
 
-// usageState holds the message being written (Claude Code writes a
-// message once per content block, each line repeating its usage, with
-// tool calls in later blocks) and recent calls' signatures.
+// usageState holds the message being written and recent calls'
+// signatures. Claude Code writes a message once per content block, each
+// line repeating its usage, with tool calls in later blocks; parallel tool
+// calls put their results between the blocks. So a message is complete
+// only once another message begins, and the messages already reported are
+// remembered so that a block arriving late is not counted again.
 type usageState struct {
 	Pending *pending `json:"pending,omitempty"`
+	Done    []string `json:"done,omitempty"`
 	Recent  []string `json:"recent,omitempty"`
 }
 
@@ -74,12 +79,18 @@ type pending struct {
 	Sigs  []string           `json:"sigs,omitempty"`
 }
 
+// doneKeep is how many reported message IDs are remembered.
+const doneKeep = 16
+
 // parseUsage collects an assistant message's usage and tool calls across
-// its lines and reports it as one step once the next entry begins.
+// its lines and reports it as one step once the next message begins.
 func parseUsage(line []byte, state *string) (*harness.UsageEvent, []harness.Limit) {
-	assistant := bytes.Contains(line, []byte(`"usage"`)) && bytes.Contains(line, []byte(`"assistant"`))
-	if !assistant && (*state == "" || !strings.HasPrefix(*state, `{"pending"`)) {
-		return nil, nil // nothing to add and nothing to finish
+	if !bytes.Contains(line, []byte(`"usage"`)) || !bytes.Contains(line, []byte(`"assistant"`)) {
+		return nil, nil // results and user lines leave the message open
+	}
+	var l usageLine
+	if json.Unmarshal(line, &l) != nil || l.Type != "assistant" || l.Message.Usage == nil || l.Message.ID == "" {
+		return nil, nil
 	}
 	var st usageState
 	_ = json.Unmarshal([]byte(*state), &st)
@@ -87,20 +98,21 @@ func parseUsage(line []byte, state *string) (*harness.UsageEvent, []harness.Limi
 		b, _ := json.Marshal(st)
 		*state = string(b)
 	}()
-	var l usageLine
-	if assistant && (json.Unmarshal(line, &l) != nil || l.Type != "assistant" || l.Message.Usage == nil || l.Message.ID == "") {
-		assistant = false
-	}
+	id := l.Message.ID
 	var done *harness.UsageEvent
-	if st.Pending != nil && (!assistant || l.Message.ID != st.Pending.ID) {
+	if st.Pending != nil && st.Pending.ID != id {
+		st.Done = append(st.Done, st.Pending.ID)
+		if len(st.Done) > doneKeep {
+			st.Done = st.Done[len(st.Done)-doneKeep:]
+		}
 		done = finish(&st)
 	}
-	if !assistant {
-		return done, nil
-	}
 	if st.Pending == nil {
+		if slices.Contains(st.Done, id) {
+			return done, nil // a late block of a message already reported
+		}
 		u := l.Message.Usage
-		st.Pending = &pending{ID: l.Message.ID, Event: harness.UsageEvent{Time: l.Timestamp, Model: l.Message.Model,
+		st.Pending = &pending{ID: id, Event: harness.UsageEvent{Time: l.Timestamp, Model: l.Message.Model,
 			Input: u.Input, CacheWrite: u.Write, CacheRead: u.Read, Output: u.Output,
 			Context: u.Input + u.Write + u.Read, Steps: 1}}
 	}
@@ -111,6 +123,16 @@ func parseUsage(line []byte, state *string) (*harness.UsageEvent, []harness.Limi
 		}
 	}
 	return done, nil
+}
+
+// pendingUsage is the message still being written, as a step: the last
+// message of a transcript, or the current one of a live chat.
+func pendingUsage(state string) *harness.UsageEvent {
+	var st usageState
+	if json.Unmarshal([]byte(state), &st) != nil || st.Pending == nil {
+		return nil
+	}
+	return finish(&st)
 }
 
 // finish reports the pending message as a step.

@@ -226,7 +226,7 @@ func (m *model) toggleARM() tea.Cmd {
 	return nil
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(m.sample(), m.refreshUsage()) }
+func (m *model) Init() tea.Cmd { return m.sample() }
 
 func (m *model) sample() tea.Cmd {
 	m.sampling = true
