@@ -181,11 +181,14 @@ func (s *Scanner) read() error {
 // A line counts only once it parses as one of them.
 var boundaryMarkers = []string{"task_started", "task_complete", "turn_aborted"}
 
-// seekBoundary scans the file before the window's start for the last turn
-// boundary. A turn longer than the tail window begins outside it, and
-// without the boundary a long turn's commentary reads as a finished turn.
-// The scan is bytes, not parsing: a line counts only when it parses as a
-// boundary event, so the marker inside a tool's output text does not.
+// seekBoundary searches backwards from the window's start for the last
+// turn boundary, reading no further back than the boundary itself or the
+// limit. A turn longer than the tail window begins outside it, and
+// without the boundary a long turn's commentary reads as a finished
+// turn. The walk is bytes, not parsing: a line counts only when it
+// parses as a boundary event, so the marker inside a tool's output text
+// does not. Past the limit a turn is taken to be in flight when the
+// window ends in commentary: a turn longer than the limit is in flight.
 func (s *Scanner) seekBoundary() error {
 	f, err := os.Open(s.path)
 	if err != nil {
@@ -193,32 +196,115 @@ func (s *Scanner) seekBoundary() error {
 	}
 	defer f.Close()
 	const chunk = 64 << 10
-	buf := make([]byte, 0, chunk)
-	chunkBuf := make([]byte, chunk)
-	turn := ""
-	var total int64
-	for total < s.offset {
-		n, rerr := f.Read(chunkBuf)
-		if n > 0 {
-			total += int64(n)
-			buf = append(buf, chunkBuf[:n]...)
-			for {
-				i := bytes.IndexByte(buf, '\n')
-				if i < 0 {
-					break
+	const limit = 64 << 20
+	buf := make([]byte, chunk)
+	carry := []byte(nil)
+	pos := s.offset
+	var scanned int64
+	for pos > 0 && scanned < limit {
+		n := int64(chunk)
+		if pos < n {
+			n = pos
+		}
+		pos -= n
+		scanned += n
+		if _, err := f.ReadAt(buf[:n], pos); err != nil {
+			return err
+		}
+		// The carry holds the previous chunk's tail: a marker may
+		// straddle the chunk edge, and detection needs both halves.
+		region := append(append([]byte{}, carry...), buf[:n]...)
+		bound := len(region)
+		for {
+			idx := -1
+			for _, m := range boundaryMarkers {
+				if i := bytes.LastIndex(region[:bound], []byte(m)); i > idx {
+					idx = i
 				}
-				if t, ok := boundaryLine(buf[:i]); ok {
-					turn = t
-				}
-				buf = buf[i+1:]
+			}
+			if idx < 0 {
+				break
+			}
+			line, start, err := readLine(f, pos-int64(len(carry))+int64(idx))
+			if err != nil {
+				return err
+			}
+			if t, ok := boundaryLine(line); ok {
+				s.turn = t
+				return nil
+			}
+			// The marker sits inside some other line's text: search
+			// again below that line.
+			bound = int(start - (pos - int64(len(carry))))
+			if bound < 0 {
+				bound = 0
 			}
 		}
-		if rerr != nil {
+		if len(region) > 16 {
+			carry = region[len(region)-16:]
+		} else {
+			carry = region
+		}
+	}
+	if scanned >= limit && s.last == "assistant" {
+		s.turn = "start"
+	}
+	return nil
+}
+
+// readLine returns the line at file offset off, from its start to its
+// terminating newline, and that start. The line may be larger than any
+// buffer: tool output makes long lines common.
+func readLine(f *os.File, off int64) ([]byte, int64, error) {
+	const chunk = 64 << 10
+	buf := make([]byte, chunk)
+	// Backwards to the line's start.
+	start := int64(0)
+	for cur := off; cur > 0; {
+		n := int64(chunk)
+		if cur < n {
+			n = cur
+		}
+		cur -= n
+		if _, err := f.ReadAt(buf[:n], cur); err != nil {
+			return nil, 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			start = cur + int64(i) + 1
 			break
 		}
 	}
-	s.turn = turn
-	return nil
+	// Forwards to the line's end.
+	end := off
+	for {
+		n, err := f.ReadAt(buf, end)
+		if i := bytes.IndexByte(buf[:n], '\n'); i >= 0 {
+			end += int64(i) + 1
+			break
+		}
+		if n > 0 {
+			end += int64(n)
+		}
+		if err != nil {
+			break
+		}
+	}
+	line := make([]byte, 0, end-start)
+	for cur := start; cur < end; {
+		n := end - cur
+		if n > chunk {
+			n = chunk
+		}
+		m, err := f.ReadAt(buf[:n], cur)
+		if m > 0 {
+			line = append(line, buf[:m]...)
+			cur += int64(m)
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return line, start, nil
 }
 
 // boundaryLine reports the turn state a boundary event line marks. Lines

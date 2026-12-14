@@ -198,3 +198,70 @@ func TestScannerTailWindow(t *testing.T) {
 		t.Fatalf("old call in tail scan: %+v err=%v", st, err)
 	}
 }
+
+func TestScannerCodexBoundaryNearTail(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	msg := func(text string, ts time.Time) string {
+		return `{"type":"response_item","timestamp":"` + ts.Format(time.RFC3339Nano) +
+			`","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` +
+			text + `"}]}}` + "\n"
+	}
+	oneMB := strings.Repeat("x", 1<<20)
+
+	// The boundary sits one megabyte below the window's start: the walk
+	// finds it without reading the file whole.
+	var b strings.Builder
+	for i := 0; i < 4; i++ {
+		b.WriteString(msg(oneMB, now.Add(-time.Hour)))
+	}
+	b.WriteString(`{"type":"event_msg","timestamp":"` + now.Add(-5*time.Minute).Format(time.RFC3339Nano) + `","payload":{"type":"task_complete"}}` + "\n")
+	for i := 0; i < 5; i++ {
+		b.WriteString(msg(oneMB, now.Add(-30*time.Minute)))
+	}
+	b.WriteString(msg("commentary", now.Add(-time.Minute)))
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sc, err := Scan("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || st.Turn != "end" {
+		t.Fatalf("boundary near tail: %+v err=%v", st, err)
+	}
+}
+
+func TestScannerCodexBoundaryLimit(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	msg := func(text string, ts time.Time) string {
+		return `{"type":"response_item","timestamp":"` + ts.Format(time.RFC3339Nano) +
+			`","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` +
+			text + `"}]}}` + "\n"
+	}
+	oneMB := strings.Repeat("x", 1<<20)
+
+	// No boundary anywhere in the file: the walk stops at the limit and
+	// takes the turn to be in flight, because the window ends in
+	// commentary.
+	var b strings.Builder
+	for i := 0; i < 66; i++ {
+		b.WriteString(msg(oneMB, now.Add(-time.Hour)))
+	}
+	b.WriteString(msg("commentary mid-turn", now.Add(-time.Minute)))
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sc, err := Scan("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || st.Turn != "start" {
+		t.Fatalf("boundary limit: %+v err=%v", st, err)
+	}
+}
