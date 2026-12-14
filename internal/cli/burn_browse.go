@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -46,6 +47,11 @@ type burnLoaded struct {
 
 type burnTick struct{}
 
+// burnSpin redraws the loading indicator.
+type burnSpin struct{}
+
+var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
 type burnModel struct {
 	ctx     context.Context
 	tracker *usage.Tracker
@@ -56,7 +62,10 @@ type burnModel struct {
 	names   map[string]harness.Session
 	at      time.Time
 	loading bool
-	status  string // an error or a note, shown in the footer
+	started time.Time    // when the load began
+	stage   atomic.Value // what the load is reading now, a string
+	frame   int          // of the spinner
+	status  string       // an error or a note, shown in the footer
 
 	open   map[string]bool // folds the viewer opened or shut; others take their default
 	rows   []burnRow
@@ -68,6 +77,7 @@ type burnModel struct {
 
 func runBurnBrowser(ctx context.Context, t *usage.Tracker, hours int, focus string) error {
 	m := &burnModel{ctx: ctx, tracker: t, hours: hours, focus: focus, open: map[string]bool{}, width: 100, height: 30}
+	t.Progress = func(stage string) { m.stage.Store(stage) }
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
 }
@@ -80,9 +90,10 @@ func (m *burnModel) load() tea.Cmd {
 	if m.loading {
 		return nil
 	}
-	m.loading = true
+	m.loading, m.started = true, time.Now()
+	m.stage.Store("")
 	t, ctx, span := m.tracker, m.ctx, time.Duration(m.hours)*time.Hour
-	return func() tea.Msg {
+	return tea.Batch(m.spin(), func() tea.Msg {
 		r := t.Refresh(ctx, time.Now())
 		var as []*usage.Analysis
 		for _, agent := range r.Agents() {
@@ -97,8 +108,13 @@ func (m *burnModel) load() tea.Cmd {
 			sort.Strings(parts)
 			err = fmt.Errorf("%s", strings.Join(parts, "; "))
 		}
+		m.stage.Store("chat titles")
 		return burnLoaded{as: as, names: t.Describe(ctx, named(as, 0, true)), at: r.At, err: err}
-	}
+	})
+}
+
+func (m *burnModel) spin() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return burnSpin{} })
 }
 
 func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -125,6 +141,11 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Tick(burnEvery, func(time.Time) tea.Msg { return burnTick{} })
 	case burnTick:
 		return m, m.load()
+	case burnSpin:
+		if m.loading {
+			m.frame++
+			return m, m.spin()
+		}
 	case tea.KeyPressMsg:
 		return m, m.key(msg.String())
 	case tea.MouseWheelMsg:
@@ -388,6 +409,14 @@ func (m *burnModel) build() {
 	m.scroll()
 }
 
+// reading names what the load is reading now.
+func (m *burnModel) reading() string {
+	if s, _ := m.stage.Load().(string); s != "" {
+		return s + "…"
+	}
+	return "usage…"
+}
+
 // contributor is a chat's part in one line of where the burn goes.
 type contributor struct {
 	f     *usage.Family
@@ -427,15 +456,35 @@ func (m *burnModel) render() string {
 	title := burnTitle.Render("ainspect burn") + psDim.Render(fmt.Sprintf("  last %s", span(time.Duration(m.hours)*time.Hour)))
 	switch {
 	case m.loading && m.as == nil:
-		title += psDim.Render(" · reading usage (the first time reads a week of transcripts)…")
 	case m.loading:
-		title += psDim.Render(" · refreshing…")
+		title += "  " + burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + psDim.Render(" refreshing "+m.reading())
 	case !m.at.IsZero():
 		title += psDim.Render(" · as of " + m.at.Local().Format("15:04:05"))
 	}
 	b.WriteString(ansi.Truncate(title, m.width, "…") + "\n")
 
 	page := m.page()
+	if m.loading && m.as == nil {
+		// The first load can take a while: say what it is doing.
+		lines := []string{
+			burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + " " + psText.Render("Reading "+m.reading()) +
+				psDim.Render(fmt.Sprintf("  %ds", int(time.Since(m.started).Seconds()))),
+			"",
+			psDim.Render("The first run reads the past week of transcripts, which can take a minute;"),
+			psDim.Render("later runs read only what was added."),
+		}
+		top := max((page-len(lines))/2, 0)
+		for i := range page {
+			l := ""
+			if j := i - top; j >= 0 && j < len(lines) {
+				l = lines[j]
+				l = strings.Repeat(" ", max((m.width-lipgloss.Width(l))/2, 0)) + l
+			}
+			b.WriteString(ansi.Truncate(l, m.width, "…") + "\n")
+		}
+		b.WriteString(ansi.Truncate(psDim.Render("q quit"), m.width, "…"))
+		return b.String()
+	}
 	for i := m.offset; i < m.offset+page; i++ {
 		if i >= len(m.rows) {
 			b.WriteString("\n")

@@ -90,7 +90,12 @@ type Take struct {
 const ContextSpan = 180
 
 // Tracker builds reports from the harnesses that report usage or limits.
-type Tracker struct{ hs []harness.Harness }
+type Tracker struct {
+	hs []harness.Harness
+	// Progress, if set, is told what Refresh is reading, for a viewer
+	// waiting on it: "codex usage", "claude limits".
+	Progress func(stage string)
+}
 
 // NewTracker tracks the given harnesses; those reporting neither usage
 // nor limits are skipped.
@@ -126,9 +131,20 @@ func (t *Tracker) Only(agents ...string) *Tracker {
 // may read gigabytes of logs; later ones read only what was appended.
 func (t *Tracker) Refresh(ctx context.Context, now time.Time) *Report {
 	r := newReport(now)
+	progress := func(string) {}
+	if t.Progress != nil {
+		progress = t.Progress
+		SetProgress(t.Progress) // the logs say how far they have read
+		defer SetProgress(nil)
+	}
 	for _, h := range t.hs {
 		var lims []harness.Limit
 		if lr, ok := h.(harness.LimitReporter); ok {
+			stage := h.Name() + " limits"
+			if h.Name() == "claude" {
+				stage += " (macOS may ask to let ainspect read the keychain)"
+			}
+			progress(stage)
 			l, err := lr.Limits(ctx)
 			if err != nil {
 				r.Errors[h.Name()] = err.Error()
@@ -137,9 +153,11 @@ func (t *Tracker) Refresh(ctx context.Context, now time.Time) *Report {
 		}
 		var evs []harness.UsageEvent
 		if ur, ok := h.(harness.UsageReporter); ok {
+			progress(h.Name() + " usage: checking for new transcripts")
 			evs = ur.Usage(ctx, now.Add(-Keep))
 		}
 		if gr, ok := h.(harness.GoalReporter); ok {
+			progress(h.Name() + " goals")
 			r.goals[h.Name()] = gr.Goals(ctx)
 		}
 		r.add(h.Name(), evs, lims, now)

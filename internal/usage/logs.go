@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +37,7 @@ type Parser func(line []byte, state *string) (*harness.UsageEvent, []harness.Lim
 // they record per minute, cached on disk so a restart reads only what was
 // appended since. Logs can be gigabytes; the first scan is the slow one.
 type Logs struct {
+	name    string
 	path    string
 	version int
 
@@ -85,7 +87,7 @@ type cache struct {
 // file, so ainspect builds running side by side don't discard each
 // other's.
 func OpenLogs(name string, version int) *Logs {
-	l := &Logs{path: filepath.Join(cacheDir(), fmt.Sprintf("%s-v%d.json", name, version)), version: version,
+	l := &Logs{name: name, path: filepath.Join(cacheDir(), fmt.Sprintf("%s-v%d.json", name, version)), version: version,
 		files: map[string]*logFile{}, limits: map[string]*harness.Limit{}}
 	for v := 1; v < version; v++ { // older parsers' caches are of no more use
 		_ = os.Remove(filepath.Join(cacheDir(), fmt.Sprintf("%s-v%d.json", name, v)))
@@ -119,13 +121,55 @@ func cacheDir() string {
 	return filepath.Join(d, "ainspect", "usage")
 }
 
+// progressHook, if set, is told what is being read (SetProgress).
+var progressHook atomic.Pointer[func(string)]
+
+// SetProgress has fn told what is being read, until it is set to nil.
+func SetProgress(fn func(string)) {
+	if fn == nil {
+		progressHook.Store(nil)
+		return
+	}
+	progressHook.Store(&fn)
+}
+
+func progress(s string) {
+	if fn := progressHook.Load(); fn != nil {
+		(*fn)(s)
+	}
+}
+
+func megabytes(n int64) string {
+	if n >= 1<<30 {
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	}
+	return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
+}
+
 // Update reads what was appended to each of the source's paths since the
 // last update. A file that was replaced or truncated is read again from
 // the start.
 func (l *Logs) Update(paths []string, src Source) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, p := range paths {
+	// What there is to read, for progress: a first run reads gigabytes.
+	var todo, done int64
+	sizes := make([]int64, len(paths))
+	for i, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			sizes[i] = fi.Size()
+			if f := l.files[p]; f != nil && fi.Size() >= f.Offset {
+				sizes[i] -= f.Offset
+			}
+			todo += sizes[i]
+		}
+	}
+	for i, p := range paths {
+		if todo > 1<<20 {
+			progress(fmt.Sprintf("%s transcripts: %s of %s (%.0f%%), file %d of %d",
+				l.name, megabytes(done), megabytes(todo), 100*float64(done)/float64(todo), i+1, len(paths)))
+		}
+		done += sizes[i]
 		if l.update(p, src) {
 			l.dirty = true
 		}
@@ -417,6 +461,7 @@ func (f *Follower) update(since time.Time) *Logs {
 			f.logs.Update(Recent(since, s.Patterns...), s)
 		}
 		f.logs.Prune(time.Now())
+		progress(f.name + ": saving the usage cache")
 		_ = f.logs.Save()
 	}
 	return f.logs
