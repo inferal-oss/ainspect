@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"time"
@@ -12,13 +13,15 @@ import (
 // only the open call IDs and their timestamps, so a monitor can run one
 // per chat per sample cheaply.
 type Scanner struct {
-	path   string
-	parse  parser
-	offset int64
-	fi     os.FileInfo          // the file as of the last read, to spot replacement
-	last   string               // kind of the last entry parsed
-	turn   string               // last turn boundary the harness reported
-	open   map[string]time.Time // open tool call ID → when it was made
+	path       string
+	parse      parser
+	offset     int64
+	fi         os.FileInfo          // the file as of the last read, to spot replacement
+	last       string               // kind of the last entry parsed
+	turn       string               // last turn boundary the harness reported
+	turnEvents bool                 // the harness reports turn boundaries as events
+	searched   bool                 // the backwards boundary search has run
+	open       map[string]time.Time // open tool call ID → when it was made
 }
 
 // Scan opens the transcript at path in the given format and scans the
@@ -28,7 +31,7 @@ func Scan(format, path string) (*Scanner, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Scanner{path: path, parse: parse, open: map[string]time.Time{}}
+	s := &Scanner{path: path, parse: parse, open: map[string]time.Time{}, turnEvents: format == "codex"}
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -125,6 +128,7 @@ func (s *Scanner) read() error {
 	// read: a call in flight is the last thing written.
 	if s.fi != nil && (fi.Size() < s.offset || !os.SameFile(s.fi, fi)) {
 		s.open, s.turn, s.last = map[string]time.Time{}, "", ""
+		s.searched = false
 		if err := s.seekTail(fi.Size()); err != nil {
 			return err
 		}
@@ -165,7 +169,82 @@ func (s *Scanner) read() error {
 	if rerr != nil && rerr != io.EOF {
 		return rerr
 	}
+	if s.turnEvents && s.turn == "" && !s.searched {
+		// No boundary in the window: the turn began before it.
+		s.searched = true
+		return s.seekBoundary()
+	}
 	return nil
+}
+
+// boundaryMarkers are the byte patterns of Codex's turn boundary events.
+// A line counts only once it parses as one of them.
+var boundaryMarkers = []string{"task_started", "task_complete", "turn_aborted"}
+
+// seekBoundary scans the file before the window's start for the last turn
+// boundary. A turn longer than the tail window begins outside it, and
+// without the boundary a long turn's commentary reads as a finished turn.
+// The scan is bytes, not parsing: a line counts only when it parses as a
+// boundary event, so the marker inside a tool's output text does not.
+func (s *Scanner) seekBoundary() error {
+	f, err := os.Open(s.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	const chunk = 64 << 10
+	buf := make([]byte, 0, chunk)
+	chunkBuf := make([]byte, chunk)
+	turn := ""
+	var total int64
+	for total < s.offset {
+		n, rerr := f.Read(chunkBuf)
+		if n > 0 {
+			total += int64(n)
+			buf = append(buf, chunkBuf[:n]...)
+			for {
+				i := bytes.IndexByte(buf, '\n')
+				if i < 0 {
+					break
+				}
+				if t, ok := boundaryLine(buf[:i]); ok {
+					turn = t
+				}
+				buf = buf[i+1:]
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	s.turn = turn
+	return nil
+}
+
+// boundaryLine reports the turn state a boundary event line marks. Lines
+// without a marker skip the parse entirely.
+func boundaryLine(line []byte) (string, bool) {
+	hit := false
+	for _, m := range boundaryMarkers {
+		if bytes.Contains(line, []byte(m)) {
+			hit = true
+			break
+		}
+	}
+	if !hit {
+		return "", false
+	}
+	var l codexLine
+	if json.Unmarshal(line, &l) != nil || l.Type != "event_msg" {
+		return "", false
+	}
+	switch l.Payload.Type {
+	case "task_started":
+		return "start", true
+	case "task_complete", "turn_aborted":
+		return "end", true
+	}
+	return "", false
 }
 
 // consume updates the open set, the last entry and the last turn

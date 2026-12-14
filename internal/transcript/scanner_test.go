@@ -130,6 +130,41 @@ func TestScannerCodexTurns(t *testing.T) {
 	}
 }
 
+func TestScannerCodexLongTurn(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	msg := func(role, text string, ts time.Time) string {
+		return `{"type":"response_item","timestamp":"` + ts.Format(time.RFC3339Nano) +
+			`","payload":{"type":"message","role":"` + role +
+			`","content":[{"type":"input_text","text":"` + text + `"}]}}` + "\n"
+	}
+	oneMB := strings.Repeat("x", 1<<20)
+
+	// A turn whose boundary sits below the tail window: the first scan
+	// reads only the last four megabytes, and must search backwards for
+	// the boundary. The marker inside the filler text is not a boundary:
+	// the search rejects it and keeps going back.
+	var b strings.Builder
+	b.WriteString(`{"type":"event_msg","timestamp":"` + now.Add(-time.Hour).Format(time.RFC3339Nano) + `","payload":{"type":"task_started"}}` + "\n")
+	b.WriteString(msg("user", "the task_started event said nothing "+oneMB, now.Add(-50*time.Minute)))
+	for i := 0; i < 4; i++ {
+		b.WriteString(msg("user", oneMB, now.Add(-40*time.Minute)))
+	}
+	b.WriteString(msg("assistant", "commentary mid-turn", now.Add(-time.Minute)))
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sc, err := Scan("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || st.Turn != "start" || st.Last != Assistant {
+		t.Fatalf("long turn: %+v err=%v", st, err)
+	}
+}
+
 func TestScannerTailWindow(t *testing.T) {
 	now := time.Now()
 	path := filepath.Join(t.TempDir(), "s.jsonl")
