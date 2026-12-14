@@ -17,6 +17,7 @@ type Scanner struct {
 	offset int64
 	fi     os.FileInfo          // the file as of the last read, to spot replacement
 	last   string               // kind of the last entry parsed
+	turn   string               // last turn boundary the harness reported
 	open   map[string]time.Time // open tool call ID → when it was made
 }
 
@@ -33,10 +34,7 @@ func Scan(format, path string) (*Scanner, error) {
 		return nil, err
 	}
 	s.fi = fi
-	if fi.Size() > scanTail {
-		s.offset = fi.Size() - scanTail
-	}
-	if err := s.align(); err != nil {
+	if err := s.seekTail(fi.Size()); err != nil {
 		return nil, err
 	}
 	if err := s.read(); err != nil {
@@ -51,8 +49,13 @@ func Scan(format, path string) (*Scanner, error) {
 // hundreds of megabytes for long Claude sessions.
 const scanTail = 4 << 20
 
-// align drops a partial first line: the tail window may begin mid-line.
-func (s *Scanner) align() error {
+// seekTail moves to the start of the tail window for a file of the given
+// size and drops its partial first line: the window may begin mid-line.
+func (s *Scanner) seekTail(size int64) error {
+	s.offset = 0
+	if size > scanTail {
+		s.offset = size - scanTail
+	}
 	if s.offset == 0 {
 		return nil
 	}
@@ -79,7 +82,7 @@ func (s *Scanner) align() error {
 		}
 	}
 	// No complete line inside the window: nothing to read.
-	s.offset = s.fi.Size()
+	s.offset = size
 	return nil
 }
 
@@ -89,7 +92,7 @@ func (s *Scanner) Poll(now time.Time, window time.Duration) (ScanState, error) {
 	if err := s.read(); err != nil {
 		return ScanState{}, err
 	}
-	st := ScanState{Open: len(s.open) > 0, Last: s.last}
+	st := ScanState{Open: len(s.open) > 0, Last: s.last, Turn: s.turn}
 	cutoff := now.Add(-window)
 	for _, t := range s.open {
 		if !t.IsZero() && t.After(cutoff) {
@@ -105,21 +108,26 @@ type ScanState struct {
 	Open   bool   // a tool call is open: made, not answered
 	Recent bool   // an open call was made within the window
 	Last   string // kind of the last entry: user, assistant, result, reasoning…
+	Turn   string // "start" or "end": the harness's last turn boundary, if it has them
 }
 
 // read consumes complete lines from the offset on, updating the open set.
 // A partial trailing line is left for the next read: it may still be
-// being written. A replaced or truncated file is rescanned from the
-// start. Re-reading a partially consumed region is safe: consuming a line
-// only adds or removes from a set.
+// being written. A replaced or truncated file is rescanned from its tail.
+// Re-reading a partially consumed region is safe: consuming a line only
+// adds or removes from a set.
 func (s *Scanner) read() error {
 	fi, err := os.Stat(s.path)
 	if err != nil {
 		return err
 	}
-	// A replaced or truncated file is rescanned from the start.
+	// A replaced or truncated file rescans from the tail, same as a first
+	// read: a call in flight is the last thing written.
 	if s.fi != nil && (fi.Size() < s.offset || !os.SameFile(s.fi, fi)) {
-		s.offset, s.open = 0, map[string]time.Time{}
+		s.open, s.turn, s.last = map[string]time.Time{}, "", ""
+		if err := s.seekTail(fi.Size()); err != nil {
+			return err
+		}
 	}
 	s.fi = fi
 	f, err := os.Open(s.path)
@@ -160,11 +168,16 @@ func (s *Scanner) read() error {
 	return nil
 }
 
-// consume updates the open set and the last entry from one transcript
-// line.
+// consume updates the open set, the last entry and the last turn
+// boundary from one transcript line.
 func (s *Scanner) consume(line []byte) {
 	for _, e := range s.parse(string(line)) {
-		s.last = e.Kind
+		if e.Kind != "" {
+			s.last = e.Kind
+		}
+		if e.Turn != "" {
+			s.turn = e.Turn
+		}
 		switch e.Kind {
 		case Tool:
 			if e.CallID != "" {

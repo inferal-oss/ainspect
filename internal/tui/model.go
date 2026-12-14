@@ -610,7 +610,7 @@ func (m *model) ingest(s *monitor.Snapshot) {
 		text := waitingText(g)
 		if m.cooledDown(g.Key, s.Time) {
 			m.notify(msgWarn, text, "")
-			guardian.System{}.Notify("ainspect", text)
+			guardian.System{}.NotifyChat("ainspect", text)
 		}
 	}
 	m.prevStates = statesOf(s.Groups)

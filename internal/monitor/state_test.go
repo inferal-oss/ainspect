@@ -16,29 +16,37 @@ func TestChatState(t *testing.T) {
 	fresh := &Group{UpdatedAt: now.Add(-30 * time.Second)}
 	stale := &Group{UpdatedAt: now.Add(-10 * time.Minute)}
 	// A tool run in flight is working, whatever the session file says.
-	if got := chatState(fresh, now, true, transcript.Assistant); got != "working" {
+	if got := chatState(fresh, now, true, transcript.ScanState{Last: transcript.Assistant}); got != "working" {
 		t.Errorf("tool run: %q, want working", got)
 	}
 	// A turn in progress: the agent is generating a reply.
 	for _, last := range []string{transcript.User, transcript.Result, transcript.Reasoning} {
-		if got := chatState(stale, now, false, last); got != "working" {
+		if got := chatState(stale, now, false, transcript.ScanState{Last: last}); got != "working" {
 			t.Errorf("last %q: %q, want working", last, got)
 		}
 	}
 	// Assistant prose with nothing open: the turn is finished and the
 	// harness waits for input — even moments after the last write.
-	if got := chatState(fresh, now, false, transcript.Assistant); got != "waiting" {
+	if got := chatState(fresh, now, false, transcript.ScanState{Last: transcript.Assistant}); got != "waiting" {
 		t.Errorf("turn finished: %q, want waiting", got)
 	}
+	// The harness's turn events outrank the last entry: mid-turn
+	// commentary reads working, a turn end reads waiting.
+	if got := chatState(stale, now, false, transcript.ScanState{Turn: "start", Last: transcript.Assistant}); got != "working" {
+		t.Errorf("turn start: %q, want working", got)
+	}
+	if got := chatState(fresh, now, false, transcript.ScanState{Turn: "end", Last: transcript.User}); got != "waiting" {
+		t.Errorf("turn end: %q, want waiting", got)
+	}
 	// No transcript to read: the session file's age is the evidence.
-	if got := chatState(fresh, now, false, ""); got != "working" {
+	if got := chatState(fresh, now, false, transcript.ScanState{}); got != "working" {
 		t.Errorf("no transcript, fresh: %q, want working", got)
 	}
-	if got := chatState(stale, now, false, ""); got != "waiting" {
+	if got := chatState(stale, now, false, transcript.ScanState{}); got != "waiting" {
 		t.Errorf("no transcript, stale: %q, want waiting", got)
 	}
 	// A chat the guardian stopped is paused, whatever else is true.
-	if got := chatState(&Group{Stopped: 1}, now, true, transcript.User); got != "paused" {
+	if got := chatState(&Group{Stopped: 1}, now, true, transcript.ScanState{Last: transcript.User}); got != "paused" {
 		t.Errorf("stopped: %q, want paused", got)
 	}
 }
@@ -87,17 +95,17 @@ func TestToolRun(t *testing.T) {
 	write(piAssistant("done", now.Add(-time.Hour)),
 		piCall("c1", now.Add(-time.Hour)), piResult("c1"),
 		piAssistant("done", now.Add(-30*time.Minute)))
-	run, last := s.toolRun(g, now)
-	if run || last != transcript.Assistant {
-		t.Errorf("finished turn: run=%v last=%q", run, last)
+	run, st := s.toolRun(g, now)
+	if run || st.Last != transcript.Assistant {
+		t.Errorf("finished turn: run=%v last=%q", run, st.Last)
 	}
 
 	// A user message last: a turn in progress, even with no open call.
 	write(piUser("go", now.Add(-time.Hour)), piAssistant("done", now.Add(-50*time.Minute)),
 		piUser("go again", now.Add(-time.Minute)))
-	run, last = s.toolRun(g, now)
-	if run || last != transcript.User {
-		t.Errorf("user last: run=%v last=%q", run, last)
+	run, st = s.toolRun(g, now)
+	if run || st.Last != transcript.User {
+		t.Errorf("user last: run=%v last=%q", run, st.Last)
 	}
 
 	// An old open call with no process behind it was interrupted, not run.

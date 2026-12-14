@@ -26,18 +26,32 @@ type codexLine struct {
 	} `json:"payload"`
 }
 
-// parseCodex turns one Codex rollout line into entries. Only response items
-// are used; event_msg lines largely duplicate them.
+// parseCodex turns one Codex rollout line into entries. Response items
+// carry the conversation; event_msg lines carry the turn boundaries
+// (task_started, task_complete, turn_aborted) and largely duplicate the
+// rest, so only the boundaries are kept.
 func parseCodex(line string) []Entry {
 	// Cheap pre-filter: most lines of a long rollout are events.
-	if !strings.Contains(line, `"response_item"`) {
+	if !strings.Contains(line, `"response_item"`) && !strings.Contains(line, `"event_msg"`) {
 		return nil
 	}
 	var l codexLine
-	if json.Unmarshal([]byte(line), &l) != nil || l.Type != "response_item" {
+	if json.Unmarshal([]byte(line), &l) != nil {
 		return nil
 	}
 	ts := parseTime(l.Timestamp)
+	if l.Type == "event_msg" {
+		switch l.Payload.Type {
+		case "task_started":
+			return []Entry{{Time: ts, Turn: "start"}}
+		case "task_complete", "turn_aborted":
+			return []Entry{{Time: ts, Turn: "end"}}
+		}
+		return nil
+	}
+	if l.Type != "response_item" {
+		return nil
+	}
 	p := l.Payload
 	switch p.Type {
 	case "message":

@@ -32,6 +32,9 @@ type Entry struct {
 	Error bool
 	// CallID pairs a tool call with its result.
 	CallID string
+	// Turn marks a harness turn boundary — "start" or "end" — on
+	// harnesses that report turns as events. Empty elsewhere.
+	Turn string
 }
 
 type parser func(line string) []Entry

@@ -240,19 +240,25 @@ const workingWindow = 2 * time.Minute
 
 // chatState classifies a live chat. A readable transcript answers
 // directly: a tool run in flight means working, and so does a turn in
-// progress — the last entry is a user message or a tool result the agent
-// has not answered with prose yet. A last entry of assistant prose with
-// nothing open means the turn is finished and the harness waits for
-// input. Without a transcript to read, the session file's age and the
-// process table are the evidence.
-func chatState(g *Group, now time.Time, run bool, last string) string {
+// progress — the harness says so with its turn events, or the last entry
+// is a user message or tool result the agent has not answered with prose
+// yet. A finished turn means the harness waits for input: assistant prose
+// last with nothing open, or a turn-end event. Without a transcript to
+// read, the session file's age and the process table are the evidence.
+func chatState(g *Group, now time.Time, run bool, st transcript.ScanState) string {
 	if g.Stopped > 0 {
 		return "paused"
 	}
 	if run {
 		return "working"
 	}
-	switch last {
+	switch st.Turn {
+	case "start":
+		return "working"
+	case "end":
+		return "waiting"
+	}
+	switch st.Last {
 	case transcript.User, transcript.Result, transcript.Reasoning:
 		return "working"
 	case transcript.Assistant:
@@ -268,8 +274,8 @@ func chatState(g *Group, now time.Time, run bool, last string) string {
 // within the window, or an open call with a process or subagent of the
 // chat's own behind it — a long build is still running, while an
 // interrupted call was killed and the agent moved on. It also returns
-// the kind of the last entry, which says whether a turn is in progress.
-func (s *Sampler) toolRun(g *Group, now time.Time) (bool, string) {
+// what the transcript says about the turn, which may answer on its own.
+func (s *Sampler) toolRun(g *Group, now time.Time) (bool, transcript.ScanState) {
 	if g.Transcript != "" {
 		if s.scanners == nil {
 			s.scanners = map[string]*transcript.Scanner{}
@@ -285,15 +291,12 @@ func (s *Sampler) toolRun(g *Group, now time.Time) (bool, string) {
 		}
 		if sc != nil {
 			if st, err := sc.Poll(now, workingWindow); err == nil {
-				if st.Recent || (st.Open && (s.hasOwnProc(g) || s.runningSubagent(g, now))) {
-					return true, st.Last
-				}
-				return false, st.Last
+				return st.Recent || (st.Open && (s.hasOwnProc(g) || s.runningSubagent(g, now))), st
 			}
 		}
 	}
 	// No transcript to read: the process table and subagents are the evidence.
-	return s.hasOwnProc(g) || s.runningSubagent(g, now), ""
+	return s.hasOwnProc(g) || s.runningSubagent(g, now), transcript.ScanState{}
 }
 
 // runningSubagent reports whether one of the chat's subagents is still
@@ -480,8 +483,12 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 			// and idle groups speak for themselves — the TUI filter and
 			// the lingering rules read those.
 			if g.Status == "" && !g.Ended && !g.Idle {
-				run, last := s.toolRun(g, now)
-				g.Status = chatState(g, now, run, last)
+				run, st := s.toolRun(g, now)
+				g.Status = chatState(g, now, run, st)
+			} else if g.Status == "idle" && !g.Ended && !g.Idle {
+				// A live chat whose harness reports idle is waiting for
+				// input: the registry is exact, and idle is waiting.
+				g.Status = "waiting"
 			}
 		}
 		if root := byPID[g.RootPID]; root != nil {

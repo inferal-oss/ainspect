@@ -82,6 +82,54 @@ func TestScanner(t *testing.T) {
 	}
 }
 
+func TestScannerCodexTurns(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	write := func(lines ...string) {
+		t.Helper()
+		os.Remove(path) // a new inode: the scanner starts over
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendLines := func(lines ...string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(strings.Join(lines, "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event := func(kind string, ts time.Time) string {
+		return `{"type":"event_msg","timestamp":"` + ts.Format(time.RFC3339Nano) +
+			`","payload":{"type":"` + kind + `"}}` + "\n"
+	}
+	comment := `{"type":"response_item","timestamp":"` + now.Add(-30*time.Second).Format(time.RFC3339Nano) +
+		`","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I'll run the tests now"}]}}` + "\n"
+
+	// Mid-turn: commentary is the last entry, but the turn is in
+	// progress — a chat commenting between tool calls is working.
+	write(event("task_started", now.Add(-time.Minute)), comment)
+	sc, err := Scan("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sc.Poll(now, 2*time.Minute)
+	if err != nil || st.Turn != "start" || st.Last != Assistant {
+		t.Fatalf("mid-turn: %+v err=%v", st, err)
+	}
+
+	// The turn-end event bounds the turn: the commentary no longer
+	// reads as a finished turn.
+	appendLines(event("task_complete", now))
+	if st, err = sc.Poll(now, 2*time.Minute); err != nil || st.Turn != "end" || st.Last != Assistant {
+		t.Fatalf("turn end: %+v err=%v", st, err)
+	}
+}
+
 func TestScannerTailWindow(t *testing.T) {
 	now := time.Now()
 	path := filepath.Join(t.TempDir(), "s.jsonl")
