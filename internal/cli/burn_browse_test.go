@@ -93,4 +93,17 @@ func TestBurnBrowser(t *testing.T) {
 	if m.press("+"); m.since.Span != 6*time.Hour {
 		t.Errorf("span %v after + from 5h, want 6h", m.since)
 	}
+	// A span changed mid-load loads again when the load is done.
+	if !m.loading || !m.again {
+		t.Fatalf("loading %v again %v after changing the span mid-load", m.loading, m.again)
+	}
+	if _, cmd := m.Update(burnLoaded{as: []*usage.Analysis{x, y}, at: now}); cmd == nil || !m.loading || m.again {
+		t.Errorf("no second load after the first: loading %v again %v", m.loading, m.again)
+	}
+
+	// A terminal too narrow for both columns still draws.
+	for _, w := range []int{0, 10, 29} {
+		m.width = w
+		m.render()
+	}
 }

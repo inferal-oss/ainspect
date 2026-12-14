@@ -38,7 +38,8 @@ type burnLoaded struct {
 	err   error
 }
 
-type burnTick struct{}
+// burnTick is a timed refresh; one from an earlier load is stale.
+type burnTick struct{ load int }
 
 // burnSpin redraws the loading indicator.
 type burnSpin struct{}
@@ -62,6 +63,8 @@ type burnModel struct {
 	names   map[string]harness.Session
 	at      time.Time
 	loading bool
+	again   bool         // load again when this one is done: the span changed
+	loads   int          // loads finished, so only the latest refresh tick counts
 	started time.Time    // when the load began
 	stage   atomic.Value // what the load is reading now, a string
 	frame   int          // of the spinner
@@ -90,6 +93,7 @@ func (m *burnModel) Init() tea.Cmd { return m.load() }
 // transcripts.
 func (m *burnModel) load() tea.Cmd {
 	if m.loading {
+		m.again = true
 		return nil
 	}
 	m.loading, m.started = true, time.Now()
@@ -156,9 +160,17 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.focus = ""
 		}
 		m.list()
-		return m, tea.Tick(burnEvery, func(time.Time) tea.Msg { return burnTick{} })
+		if m.again {
+			m.again = false
+			return m, m.load()
+		}
+		m.loads++
+		n := m.loads
+		return m, tea.Tick(burnEvery, func(time.Time) tea.Msg { return burnTick{n} })
 	case burnTick:
-		return m, m.load()
+		if msg.load == m.loads {
+			return m, m.load()
+		}
 	case burnSpin:
 		if m.loading {
 			m.frame++
@@ -185,7 +197,7 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		if i := m.offset + mo.Y - 2; mo.Button == tea.MouseLeft && mo.X < m.listW() && mo.Y >= 2 && i < len(m.items) && m.items[i].label == "" {
+		if i := m.offset + mo.Y - 2; mo.Button == tea.MouseLeft && mo.X < m.listW() && mo.Y >= 2 && mo.Y < 2+m.bodyH() && i < len(m.items) && m.items[i].label == "" {
 			m.pick(i)
 		}
 	}
@@ -417,7 +429,7 @@ func (m *burnModel) render() string {
 	}
 	line(head)
 	lw, dw := m.listW(), m.detailW()
-	line(burnRule.Render(strings.Repeat("─", lw+1) + "┬" + strings.Repeat("─", m.width-lw-2)))
+	line(burnRule.Render(strings.Repeat("─", lw+1) + "┬" + strings.Repeat("─", max(m.width-lw-2, 0))))
 
 	left := m.listLines(lw)
 	right := m.detailLines(dw)
@@ -435,7 +447,7 @@ func (m *burnModel) render() string {
 		line(l + strings.Repeat(" ", max(lw-lipgloss.Width(l), 0)) + burnRule.Render(" │ ") + r)
 	}
 
-	line(burnRule.Render(strings.Repeat("─", lw+1) + "┴" + strings.Repeat("─", m.width-lw-2)))
+	line(burnRule.Render(strings.Repeat("─", lw+1) + "┴" + strings.Repeat("─", max(m.width-lw-2, 0))))
 	state := psDim.Render(m.since.String())
 	switch {
 	case m.loading:
@@ -462,6 +474,9 @@ func (m *burnModel) renderLoading() string {
 	}
 	if !m.loading {
 		lines = []string{psDim.Render("no agent reports usage on this machine")}
+		if m.status != "" {
+			lines = append(lines, "", burnErr.Render(m.status))
+		}
 	}
 	var b strings.Builder
 	b.WriteString(burnTitle.Render("ainspect burn") + psDim.Render("  "+m.since.String()) + "\n")

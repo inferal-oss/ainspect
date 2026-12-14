@@ -50,7 +50,7 @@ func TestParseSince(t *testing.T) {
 			t.Errorf("%q: %+v %v, want %v", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "5", "soon", "3 bananas", "25:00", "2027-01-01"} {
+	for _, bad := range []string{"", "5", "soon", "3 bananas", "25:00", "2027-01-01", "13pm", "today 23:00", "inf h", "1e30 days", "nan days"} {
 		if got, err := ParseSince(bad, now); err == nil {
 			t.Errorf("%q: read as %+v, want an error", bad, got)
 		}

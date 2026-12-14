@@ -118,9 +118,13 @@ func ParseSince(s string, now time.Time) (Since, error) {
 	if d, c, found := strings.Cut(t, " "); found {
 		if h, mi, ok, err := clockOf(strings.TrimPrefix(c, "at ")); ok && err == nil {
 			if day, err := ParseSince(d, now); err == nil && day.Span == 0 {
-				at := day.At.Add(time.Duration(h)*time.Hour + time.Duration(mi)*time.Minute)
-				if at.After(now) {
+				y, mo, dd := day.At.Date()
+				at := time.Date(y, mo, dd, h, mi, 0, 0, day.At.Location())
+				if at.After(now) && weekday(d) {
 					at = at.AddDate(0, 0, -7) // a weekday later today: last week's
+				}
+				if at.After(now) {
+					return Since{}, fmt.Errorf("%q is in the future", s)
 				}
 				return Since{At: at}, nil
 			}
@@ -138,6 +142,16 @@ func ParseSince(s string, now time.Time) (Since, error) {
 	return Since{}, fmt.Errorf("can't read %q as a time; try 3h, 90m, 5 days, 2 weeks, yesterday, monday, 9am or 2026-12-10", s)
 }
 
+// weekday says whether t names a day of the week.
+func weekday(t string) bool {
+	for i := range 7 {
+		if name := strings.ToLower(time.Weekday(i).String()); t == name || t == name[:3] {
+			return true
+		}
+	}
+	return false
+}
+
 // clockOf reads a time of day: "9am", "09:30", "9:30 pm" (a bare number
 // isn't one). ok says it looks like one; err that it is out of range.
 func clockOf(t string) (h, m int, ok bool, err error) {
@@ -148,6 +162,8 @@ func clockOf(t string) (h, m int, ok bool, err error) {
 	h, _ = strconv.Atoi(c[1])
 	m, _ = strconv.Atoi(c[2])
 	switch {
+	case c[3] != "" && (h == 0 || h > 12):
+		return 0, 0, true, fmt.Errorf("out of range")
 	case c[3] == "pm" && h < 12:
 		h += 12
 	case c[3] == "am" && h == 12:
@@ -184,6 +200,9 @@ func spoken(t string) (time.Duration, bool) {
 			continue // "a couple of days"
 		}
 		if v, err := strconv.ParseFloat(w, 64); err == nil {
+			if !sane(v) {
+				return 0, false
+			}
 			n, haveN = n+v, true
 			continue
 		}
@@ -215,6 +234,9 @@ func spoken(t string) (time.Duration, bool) {
 					return 0, false
 				}
 				v, _ := strconv.ParseFloat(m[1], 64)
+				if !sane(v) {
+					return 0, false
+				}
 				total += time.Duration(v * float64(u))
 				last = u
 			}
@@ -233,8 +255,11 @@ func spoken(t string) (time.Duration, bool) {
 	if haveN {
 		return 0, false // a number with no unit
 	}
-	return total, total > 0
+	return total, total > 0 && total < 100*365*24*time.Hour
 }
+
+// sane is a number of units a span could have: finite and not absurd.
+func sane(v float64) bool { return v >= 0 && v < 1e5 }
 
 // date reads a calendar date, with or without a time: "2026-12-10",
 // "2026-12-10 14:00", "dec 10", "10 dec", "december 10 9:00". A date
