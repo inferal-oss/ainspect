@@ -31,7 +31,11 @@ use, and lets you act on it.
   offender, and deprioritizes or pauses the responsible tool run while the
   machine is still usable. Every step is logged and reversible.
 - **Go to the chat.** Focus the exact terminal tab (Ghostty, Terminal.app,
-  iTerm2, WezTerm, tmux) or open the conversation in its desktop app.
+  iTerm2, WezTerm, tmux; on Linux the terminal's Hyprland window) or open
+  the conversation in its desktop app.
+- **Chat state.** Every chat is marked working, waiting — it needs you —
+  or paused. A banner, and a desktop notification when the desktop has a
+  way to be told, marks a chat that just went quiet.
 - **Follow a chat live.** Read the transcript as it happens, with tool calls
   folded into expandable groups, or tail a process's output.
 - **Subagents and projects.** See the subagents each chat spawned and group

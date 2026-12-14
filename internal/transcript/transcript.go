@@ -32,6 +32,9 @@ type Entry struct {
 	Error bool
 	// CallID pairs a tool call with its result.
 	CallID string
+	// Turn marks a harness turn boundary — "start" or "end" — on
+	// harnesses that report turns as events. Empty elsewhere.
+	Turn string
 }
 
 type parser func(line string) []Entry
@@ -48,21 +51,11 @@ type Transcript struct {
 // ("claude", "codex", or "ainspect" for plugins), loading roughly its last
 // few megabytes.
 func Open(format, path string) (*Transcript, error) {
-	t := &Transcript{Path: path}
-	switch format {
-	case "claude":
-		t.parse = parseClaude
-	case "codex":
-		t.parse = parseCodex
-	case "pi":
-		t.parse = parsePi
-	case "qwen":
-		t.parse = parseQwen
-	case "ainspect", "":
-		t.parse = parseAinspect
-	default:
-		return nil, fmt.Errorf("unknown transcript format %q", format)
+	parse, err := parserFor(format)
+	if err != nil {
+		return nil, err
 	}
+	t := &Transcript{Path: path, parse: parse}
 	f, err := tail.Open(path, 4<<20)
 	if err != nil {
 		return nil, err
@@ -70,6 +63,23 @@ func Open(format, path string) (*Transcript, error) {
 	t.file = f
 	t.entries = t.parseLines(f.Lines())
 	return t, nil
+}
+
+// parserFor returns the line parser for a transcript format.
+func parserFor(format string) (parser, error) {
+	switch format {
+	case "claude":
+		return parseClaude, nil
+	case "codex":
+		return parseCodex, nil
+	case "pi":
+		return parsePi, nil
+	case "qwen":
+		return parseQwen, nil
+	case "ainspect", "":
+		return parseAinspect, nil
+	}
+	return nil, fmt.Errorf("unknown transcript format %q", format)
 }
 
 func (t *Transcript) parseLines(lines []string) []Entry {

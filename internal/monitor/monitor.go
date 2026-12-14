@@ -17,6 +17,7 @@ import (
 	"github.com/inferal-oss/ainspect/internal/netstat"
 	"github.com/inferal-oss/ainspect/internal/proc"
 	"github.com/inferal-oss/ainspect/internal/sys"
+	"github.com/inferal-oss/ainspect/internal/transcript"
 )
 
 // Group kinds.
@@ -60,7 +61,7 @@ type Group struct {
 
 	Title     string
 	CWD       string
-	Status    string
+	Status    string // working, waiting, paused, idle or ended
 	Model     string
 	Tokens    int64
 	UpdatedAt time.Time
@@ -150,7 +151,7 @@ func (s *Snapshot) NumProcs() int {
 }
 
 // SortKeys lists the accepted sort keys, in TUI cycling order.
-var SortKeys = []string{"cpu", "mem", "disk", "net", "procs", "recent"}
+var SortKeys = []string{"cpu", "mem", "disk", "net", "procs", "recent", "state"}
 
 type prevSample struct {
 	usage  proc.Usage
@@ -185,6 +186,7 @@ type Sampler struct {
 	prev     map[proc.Key]prevSample
 	prevTime time.Time
 	prevCPU  sys.CPUTimes
+	scanners map[string]*transcript.Scanner // by transcript path, for tool-run detection
 }
 
 type syncedSession struct {
@@ -231,6 +233,123 @@ type owner struct {
 }
 
 // Sample takes one snapshot.
+// workingWindow is how long a chat may go without writing to its session
+// file before it counts as waiting for input, and how recent a tool call
+// must be to count as in flight without a process behind it.
+const workingWindow = 2 * time.Minute
+
+// chatState classifies a live chat. A readable transcript answers
+// directly: a tool run in flight means working, and so does a turn in
+// progress — the harness says so with its turn events, or the last entry
+// is a user message or tool result the agent has not answered with prose
+// yet. A finished turn means the harness waits for input: assistant prose
+// last with nothing open, or a turn-end event. Without a transcript to
+// read, the session file's age and the process table are the evidence.
+func chatState(g *Group, now time.Time, run bool, st transcript.ScanState) string {
+	if g.Stopped > 0 {
+		return "paused"
+	}
+	if run {
+		return "working"
+	}
+	switch st.Turn {
+	case "start":
+		return "working"
+	case "end":
+		return "waiting"
+	}
+	switch st.Last {
+	case transcript.User, transcript.Result, transcript.Reasoning:
+		return "working"
+	case transcript.Assistant:
+		return "waiting"
+	}
+	if g.UpdatedAt.IsZero() || now.Sub(g.UpdatedAt) < workingWindow {
+		return "working"
+	}
+	return "waiting"
+}
+
+// toolRun reports whether a tool run is in flight: a tool call made
+// within the window, or an open call with a process or subagent of the
+// chat's own behind it — a long build is still running, while an
+// interrupted call was killed and the agent moved on. It also returns
+// what the transcript says about the turn, which may answer on its own.
+func (s *Sampler) toolRun(g *Group, now time.Time) (bool, transcript.ScanState) {
+	if g.Transcript != "" {
+		if s.scanners == nil {
+			s.scanners = map[string]*transcript.Scanner{}
+		}
+		sc := s.scanners[g.Transcript]
+		if sc == nil {
+			var err error
+			if sc, err = transcript.Scan(g.TranscriptFormat, g.Transcript); err != nil {
+				sc = nil
+			} else {
+				s.scanners[g.Transcript] = sc
+			}
+		}
+		if sc != nil {
+			if st, err := sc.Poll(now, workingWindow); err == nil {
+				return st.Recent || (st.Open && (s.hasOwnProc(g) || s.runningSubagent(g, now))), st
+			}
+		}
+	}
+	// No transcript to read: the process table and subagents are the evidence.
+	return s.hasOwnProc(g) || s.runningSubagent(g, now), transcript.ScanState{}
+}
+
+// runningSubagent reports whether one of the chat's subagents is still
+// running: its work is the chat's work in flight, and its writes go to a
+// file of its own.
+func (s *Sampler) runningSubagent(g *Group, now time.Time) bool {
+	for _, sa := range g.Subagents {
+		if sa.Running && now.Sub(sa.UpdatedAt) < workingWindow {
+			return true
+		}
+	}
+	return false
+}
+
+// hasOwnProc reports whether the chat has a process of its own other than
+// the agent: a tool run, a dev server, anything the chat started. For
+// harnesses without a transcript parser this is the only evidence, in both
+// directions: a leftover background process keeps the chat working, and a
+// turn that ended with a background task reads as waiting even though the
+// harness may resume on its own when the task finishes.
+func (s *Sampler) hasOwnProc(g *Group) bool {
+	for _, p := range g.Procs {
+		if p.PID != g.RootPID {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneScanners drops the readers no live or lingering chat references:
+// a session gone for good must not hold its scanner forever.
+func (s *Sampler) pruneScanners(live map[string]*Group, lingering []*Group) {
+	if len(s.scanners) == 0 {
+		return
+	}
+	inUse := make(map[string]bool, len(live)+len(lingering))
+	for _, g := range live {
+		if g.Transcript != "" {
+			inUse[g.Transcript] = true
+		}
+	}
+	for _, g := range lingering {
+		if g.Transcript != "" {
+			inUse[g.Transcript] = true
+		}
+	}
+	for p := range s.scanners {
+		if !inUse[p] {
+			delete(s.scanners, p)
+		}
+	}
+}
+
 func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	now := time.Now()
 	infos, err := proc.List()
@@ -359,6 +478,18 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 	for _, g := range groups {
 		if g.Kind == KindChat {
 			g.Project = s.project(g.CWD)
+			// Only classify chats the harness has nothing to say about:
+			// a registry status (Claude's busy/idle) is exact, and ended
+			// and idle groups speak for themselves — the TUI filter and
+			// the lingering rules read those.
+			if g.Status == "" && !g.Ended && !g.Idle {
+				run, st := s.toolRun(g, now)
+				g.Status = chatState(g, now, run, st)
+			} else if g.Status == "idle" && !g.Ended && !g.Idle {
+				// A live chat whose harness reports idle is waiting for
+				// input: the registry is exact, and idle is waiting.
+				g.Status = "waiting"
+			}
 		}
 		if root := byPID[g.RootPID]; root != nil {
 			g.TTY = proc.TTYName(root.TTY)
@@ -371,7 +502,9 @@ func (s *Sampler) Sample(ctx context.Context) (*Snapshot, error) {
 		orderTree(g)
 		snap.Groups = append(snap.Groups, g)
 	}
-	snap.Groups = append(snap.Groups, s.linger(groups, now)...)
+	lingering := s.linger(groups, now)
+	snap.Groups = append(snap.Groups, lingering...)
+	s.pruneScanners(groups, lingering)
 	sort.Slice(snap.Groups, func(i, j int) bool { return snap.Groups[i].CPUPct > snap.Groups[j].CPUPct })
 
 	if c, err := sys.ReadCPU(); err == nil {

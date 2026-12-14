@@ -38,20 +38,35 @@ func revalidate(procs []ProcRef) []int {
 	return out
 }
 
-// Notify posts a desktop notification without blocking the caller.
+// Notify posts a desktop notification without blocking the caller: an
+// alarm sound and critical urgency, for emergencies.
 func (System) Notify(title, body string) {
+	notify(title, body, "Basso", "critical")
+}
+
+// NotifyChat posts a notification for a chat event: no alarm sound, normal
+// urgency. A finished chat is not an emergency.
+func (System) NotifyChat(title, body string) {
+	notify(title, body, "", "normal")
+}
+
+func notify(title, body, sound, urgency string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		switch runtime.GOOS {
 		case "darwin":
-			script := `on run argv
-	display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"
-end run`
-			_ = exec.CommandContext(ctx, "osascript", "-e", script, title, body).Run()
+			script := "on run argv\n\tdisplay notification (item 2 of argv) with title (item 1 of argv)"
+			args := []string{"-e", script, title, body}
+			if sound != "" {
+				script += " sound name (item 3 of argv)"
+				args = append(args, sound)
+			}
+			script += "\nend run"
+			_ = exec.CommandContext(ctx, "osascript", args...).Run()
 		default:
 			if path, err := exec.LookPath("notify-send"); err == nil {
-				_ = exec.CommandContext(ctx, path, "-u", "critical", title, body).Run()
+				_ = exec.CommandContext(ctx, path, "-u", urgency, title, body).Run()
 			}
 		}
 	}()

@@ -674,8 +674,10 @@ func stateStyle(g *monitor.Group) lipgloss.Style {
 		return lipgloss.NewStyle().Foreground(colWarn).Bold(true)
 	}
 	switch stateLabel(g) {
-	case "busy", "active":
+	case "busy", "active", "working":
 		return lipgloss.NewStyle().Foreground(colOK)
+	case "orphaned", "waiting", "paused":
+		return lipgloss.NewStyle().Foreground(colWarn)
 	case "ended":
 		if g.Ended {
 			return lipgloss.NewStyle().Foreground(colWarn)

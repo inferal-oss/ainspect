@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -52,6 +53,8 @@ type model struct {
 	groups     []*monitor.Group     // filtered + sorted view of snap.Groups
 	history    map[string][]float64 // per chat: CPU in cores
 	memHistory map[string][]float64 // per chat: memory in bytes
+	prevStates map[string]string    // per chat key: last snapshot's status, for waiting transitions
+	lastNotify map[string]time.Time // per chat key: when it last notified, for the cooldown
 	cpuHist    []float64            // agents' total CPU, in cores
 	memHist    []float64            // agents' total memory, in bytes
 	// pressHist is memory used (percent) over time, for the guardian view.
@@ -603,6 +606,14 @@ func (m *model) selected() *monitor.Group {
 
 func (m *model) ingest(s *monitor.Snapshot) {
 	m.snap = s
+	for _, g := range waitingTransitions(m.prevStates, s.Groups) {
+		text := waitingText(g)
+		if m.cooledDown(g.Key, s.Time) {
+			m.notify(msgWarn, text, "")
+			guardian.System{}.NotifyChat("ainspect", text)
+		}
+	}
+	m.prevStates = statesOf(s.Groups)
 	if s.Interval == 0 {
 		m.refreshView()
 		return
@@ -670,6 +681,64 @@ func appendRing(xs []float64, v float64) []float64 {
 		xs = xs[len(xs)-historyLen:]
 	}
 	return xs
+}
+
+// waitingTransitions returns the chats that newly entered the waiting
+// state since the previous snapshot. A chat seen for the first time is not
+// a transition: opening ainspect over already-idle sessions must not page
+// the user.
+func waitingTransitions(prev map[string]string, gs []*monitor.Group) []*monitor.Group {
+	var out []*monitor.Group
+	for _, g := range gs {
+		if g.Status != "waiting" {
+			continue
+		}
+		if p, ok := prev[g.Key]; ok && p != "waiting" {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// statesOf maps each chat's status this snapshot, for transition detection.
+func statesOf(gs []*monitor.Group) map[string]string {
+	m := make(map[string]string, len(gs))
+	for _, g := range gs {
+		if g.Status != "" {
+			m[g.Key] = g.Status
+		}
+	}
+	return m
+}
+
+// waitingText names a chat the way its owner does: the agent and its
+// project directory.
+func waitingText(g *monitor.Group) string {
+	name := g.Agent
+	if g.CWD != "" {
+		if b := filepath.Base(g.CWD); b != "" && b != "." && b != string(filepath.Separator) {
+			name += " · " + b
+		}
+	}
+	return name + " is waiting for input"
+}
+
+// notifyCooldown is how long a chat may not notify again: one hovering
+// around the waiting window flaps, and repeated pings train people to
+// ignore the notification.
+const notifyCooldown = 10 * time.Minute
+
+// cooledDown reports whether a chat may notify again, and records the
+// time it did.
+func (m *model) cooledDown(key string, now time.Time) bool {
+	if t, ok := m.lastNotify[key]; ok && now.Sub(t) < notifyCooldown {
+		return false
+	}
+	if m.lastNotify == nil {
+		m.lastNotify = map[string]time.Time{}
+	}
+	m.lastNotify[key] = now
+	return true
 }
 
 // refreshView recomputes the filtered, sorted group list and restores the

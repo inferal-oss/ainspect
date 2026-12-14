@@ -71,6 +71,9 @@ func buildBlocks(entries []transcript.Entry) []logBlock {
 			blocks = append(blocks, logBlock{msg: e})
 			continue
 		}
+		if e.Turn != "" {
+			continue // a harness turn boundary: not for display
+		}
 		if cur == nil {
 			cur = &toolGroup{key: fmt.Sprintf("g:%s:%d", e.Time.Format("150405.000"), i)}
 			blocks = append(blocks, logBlock{group: cur})
