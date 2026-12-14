@@ -210,8 +210,9 @@ func (m *model) topPanels(w, h int) string {
 
 type chatCols struct {
 	agentW, titleW, sparkW int
-	memSparkW              int
+	memSparkW, ctxSparkW   int
 	disk, net, sched       bool
+	limit                  bool
 }
 
 // Scheduling columns: run-queue wait, instructions per cycle, P-core share.
@@ -236,12 +237,16 @@ const (
 )
 
 func (m *model) chatColumns(inner int) chatCols {
-	c := chatCols{agentW: wAgent, sparkW: 16, memSparkW: 16, disk: !m.sched, net: m.snap.NetEnabled && !m.sched, sched: m.sched}
+	c := chatCols{agentW: wAgent, sparkW: 16, memSparkW: 16, disk: !m.sched, net: m.snap.NetEnabled && !m.sched, sched: m.sched,
+		limit: m.showLimit && m.hasLimits()}
+	if m.showContext && m.usage != nil {
+		c.ctxSparkW = 16
+	}
 	if m.byProject {
 		c.agentW += projectIndent // chats sit indented under their project
 	}
 	fixed := func() int {
-		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW + c.memSparkW
+		n := wMark + c.agentW + wProcs + wCPU + wMem + wState + wSeen + c.sparkW + c.memSparkW + c.ctxSparkW
 		if c.sched {
 			n += wSched
 		}
@@ -251,6 +256,9 @@ func (m *model) chatColumns(inner int) chatCols {
 		if c.net {
 			n += wRate
 		}
+		if c.limit {
+			n += wLimit
+		}
 		return n
 	}
 	for inner-fixed() < 24 {
@@ -259,10 +267,14 @@ func (m *model) chatColumns(inner int) chatCols {
 			c.memSparkW = 0
 		case c.sparkW > 0:
 			c.sparkW = 0
+		case c.ctxSparkW > 0:
+			c.ctxSparkW = 0
 		case c.net:
 			c.net = false
 		case c.disk:
 			c.disk = false
+		case c.limit:
+			c.limit = false
 		default:
 			c.titleW = max(inner-fixed(), 8)
 			return c
@@ -302,6 +314,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	if c.memSparkW > 0 {
 		addCol("MEM HISTORY", c.memSparkW, false, "mem")
 	}
+	if c.ctxSparkW > 0 {
+		addCol("CONTEXT 3H", c.ctxSparkW, false, "context")
+	}
 	addCol("PROCS", wProcs, true, "procs")
 	addCol("CPU%", wCPU, true, "cpu")
 	addCol("MEM", wMem, true, "mem")
@@ -315,6 +330,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	}
 	if c.net {
 		addCol("NET ↓/↑", wRate, true, "net")
+	}
+	if c.limit {
+		addCol("LIMIT/H", wLimit, true, "limit")
 	}
 	addCol("STATE", wState, true, "")
 	addCol("SEEN", wSeen, true, "recent")
@@ -416,6 +434,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		if c.memSparkW > 0 {
 			line += memSparkline(m.memHistory[g.Key], c.memSparkW-1) + " "
 		}
+		if c.ctxSparkW > 0 {
+			line += contextSpark(g, c.ctxSparkW-1) + " "
+		}
 		line += padLeft(fmt.Sprint(len(g.Procs)), wProcs)
 		line += gradStyle(g.CPUPct / 200).Render(padLeft(fmt.Sprintf("%.1f", g.CPUPct), wCPU))
 		line += memStyle(g.Mem).Render(padLeft(format.Bytes(float64(g.Mem)), wMem))
@@ -427,6 +448,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 		}
 		if c.net {
 			line += padLeft(format.RatePair(g.NetInRate, g.NetOutRate), wRate)
+		}
+		if c.limit {
+			line += m.limitCell(g)
 		}
 		line += stateStyle(g).Render(padLeft(stateLabel(g), wState))
 		line += styleDim.Render(padLeft(format.Ago(g.UpdatedAt, m.snap.Time), wSeen))
@@ -450,6 +474,9 @@ func (m *model) chatsPanel(w, y0, h int) string {
 	}
 	if m.hiddenEnded > 0 {
 		title += fmt.Sprintf(" · %d ended hidden (e)", m.hiddenEnded)
+	}
+	if s := m.limitsSummary(); s != "" {
+		title += "  " + s
 	}
 	var right []string
 	if m.paused {
@@ -779,6 +806,10 @@ func (m *model) chatInfo(g *monitor.Group, w int) []string {
 		dir, base := filepath.Split(format.Path(g.CWD))
 		line2 = styleDim.Render("⌂ "+dir) + styleText.Bold(true).Render(base)
 	}
+	if u := m.usageInfo(g); u != "" {
+		gap := w - lipgloss.Width(line2) - lipgloss.Width(u)
+		line2 += strings.Repeat(" ", max(gap, 3)) + u
+	}
 	return []string{line1, line2}
 }
 
@@ -948,11 +979,14 @@ var helpSections = []struct {
 		{[]string{"/"}, "filter by title, folder, id, agent, model"},
 		{[]string{"h"}, "show or hide shared hosts and apps"},
 		{[]string{"e"}, "show or hide ended chats with nothing left running"},
+		{[]string{"u"}, "show or hide LIMIT/H: % of the agent's weekly limit per hour (ainspect burn explains it)"},
+		{[]string{"w"}, "show or hide CONTEXT: the chat's context size over the last 3 hours"},
 	}},
 	{"Sorting", []helpKey{
 		{[]string{"←", "→"}, "change sort (or click a column header)"},
 		{[]string{"c", "m", "d"}, "sort by cpu, memory, disk"},
 		{[]string{"n", "p", "r"}, "sort by network, processes, recent"},
+		{[]string{"←", "→"}, "…also limit use and context size"},
 		{[]string{"f"}, "freeze row order, keep values live"},
 	}},
 	{"Actions", []helpKey{

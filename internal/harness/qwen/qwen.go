@@ -17,14 +17,16 @@ import (
 	"sync"
 
 	"github.com/inferal-oss/ainspect/internal/harness"
+	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
 // Harness reads Qwen Code's runtime directory.
 type Harness struct {
 	dir string
 
-	mu   sync.Mutex
-	meta map[string]*meta // by file
+	mu    sync.Mutex
+	meta  map[string]*meta // by file
+	usage *usage.Follower
 }
 
 type meta struct {
@@ -48,7 +50,9 @@ func New() *Harness {
 }
 
 // NewAt reads the runtime directory dir (for tests).
-func NewAt(dir string) *Harness { return &Harness{dir: dir, meta: map[string]*meta{}} }
+func NewAt(dir string) *Harness {
+	return &Harness{dir: dir, meta: map[string]*meta{}, usage: newUsage(dir)}
+}
 
 func (h *Harness) Name() string         { return "qwen" }
 func (h *Harness) Color() string        { return "#7e57c2" }

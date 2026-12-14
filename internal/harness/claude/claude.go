@@ -15,6 +15,7 @@ import (
 	"github.com/inferal-oss/ainspect/internal/agents"
 	"github.com/inferal-oss/ainspect/internal/harness"
 	"github.com/inferal-oss/ainspect/internal/transcript"
+	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
 // Harness reads Claude Code's state under its configuration directory.
@@ -26,6 +27,9 @@ type Harness struct {
 	last     map[int]known                    // last good registry entry per live process
 	titles   map[string]*title
 	subs     map[string]subCache
+
+	usage  *usage.Follower
+	limits *limits
 }
 
 type known struct {
@@ -50,7 +54,8 @@ type subCache struct {
 
 // New reads Claude Code state under dir (usually agents.ClaudeDir()).
 func New(dir string) *Harness {
-	return &Harness{dir: dir, last: map[int]known{}, titles: map[string]*title{}, subs: map[string]subCache{}}
+	return &Harness{dir: dir, last: map[int]known{}, titles: map[string]*title{}, subs: map[string]subCache{},
+		usage: newUsage(dir), limits: &limits{dir: dir}}
 }
 
 func (h *Harness) Name() string         { return "claude" }

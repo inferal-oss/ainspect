@@ -13,7 +13,10 @@ import (
 const pollEvery = 2 * time.Second
 
 // Harness adapts a plugin to harness.Harness.
-type Harness struct{ p *Plugin }
+type Harness struct {
+	p      *Plugin
+	limits limitHistory
+}
 
 // Harnesses returns the usable plugins as harnesses.
 func (r *Registry) Harnesses() []harness.Harness {

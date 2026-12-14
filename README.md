@@ -46,6 +46,11 @@ use, and lets you act on it.
   watchers and builds it started keep running, the chat is marked *ended*
   with what it left behind, including listening ports. End the leftovers,
   or reopen the chat where it left off.
+- **Usage limits by chat.** See which chats are eating your weekly limit,
+  in percent per hour, and when it runs out at this pace, closed chats
+  included. `ainspect burn` explains why: when the pace changed, how much
+  goes to waiting, large contexts and repeats, which chats spawned hundreds
+  of agents, which goals have no budget.
 - **Any harness.** Eight are built in; anything else plugs in with a small
   executable.
 
@@ -122,6 +127,8 @@ cover any of them.
 | `ainspect pin <chat>` / `unpin` | Pin to CPUs (Linux `--cpus 0-3`; macOS: efficiency cores) |
 | `ainspect guardian [--watch]` | Run the guardian without the UI |
 | `ainspect guardian log` / `restore` | Review and undo what the guardian did |
+| `ainspect usage [-a agent] [--json]` | Usage limits and the chats taking most of them this window |
+| `ainspect burn [chat] [-a agent] [--report]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
 | `ainspect agents` | List built-in harnesses and plugins |
 
 `<chat>` is a session ID prefix, the PID of any of its processes, or a few
@@ -133,6 +140,51 @@ It never ends an agent itself: a running chat's tool runs only by PID.
 `ainspect goto` on an ended chat offers to reopen it (`claude --resume`) in a
 new tab of the terminal you run it in (Ghostty, Terminal.app, iTerm2,
 WezTerm, tmux); `-y` skips the question.
+
+`ainspect usage` and the live view's LIMIT/H column measure each chat
+against its agent's weekly limit (or its longest, if it has no weekly one).
+Each chat's tokens are weighed by model list prices, then scaled so that the
+window's local usage adds up to what the provider reports as used. Usage on
+other machines or in other apps makes local chats look a little costlier.
+Codex records its limits in its own logs. Claude's come from the endpoint
+behind Claude Code's `/usage`, read with Claude Code's sign-in: from the
+keychain on macOS or from `~/.claude/.credentials.json`. The live view
+reads usage, and with it the keychain, only while LIMIT/H, CONTEXT 3H or a
+limit or context sort is on. It reads the keychain at most once an hour,
+and never again until restarted if macOS was refused. `--agent codex` (or
+any other agent) keeps `usage` and `burn` from reading the others at all.
+With `CLAUDE_CONFIG_DIR` set, the keychain isn't read, since its sign-in may
+be another account's; only that directory's `.credentials.json` is.
+ainspect never renews the token. pi, omp and
+Qwen Code report usage but no limits, so their chats are compared by usage
+at list price (pi and omp record their own cost). The first run reads a week of
+transcripts; later ones read only what was added.
+
+`ainspect burn` breaks the last day down. `--since` takes another span or a
+moment as you'd say it: `3h`, `5 days`, `a few weeks`, `yesterday`,
+`monday`, `9am`, `dec 10`. Usage is kept for 8 days, so it covers at most
+that.
+Every step re-sends the chat's whole context, so a step's cost is mostly its
+context size, whatever the step does. It shows:
+
+- **Pace:** the agent's pace this week, and the hour it stepped up or down.
+- **Where it goes:** the share of the burn spent re-reading context, in
+  steps above 300k tokens, in steps that only waited (sleep, polling a
+  process or an agent) or only read, and in repeats of a recent call.
+- **Chats:** each chat counted with the agents it spawned, along with its
+  goal (Codex goals) and whether that goal has a token budget.
+- **Hints:** the numbers that suggest an action, such as a chat checking
+  every 40 s that re-reads 240k tokens each time.
+
+`ainspect burn <chat>` details one chat.
+
+On a terminal, `ainspect burn` opens all this as a browser: a tab per
+agent with its limit on top, its chats ranked by their share of the burn
+on the left (burning now, then earlier), and on the right the story of
+what is selected, the whole agent (pace, what to do, where the burn goes,
+what changed) or one chat. ←→ switch agents, `+`/`-` change the span.
+`--report` prints the report instead, as do `--json` and output that
+isn't a terminal.
 
 <details>
 <summary>Keys in the live view</summary>
@@ -157,6 +209,8 @@ WezTerm, tmux); `-y` skips the question.
 | <kbd>/</kbd> | Filter |
 | <kbd>h</kbd> | Show or hide shared hosts and desktop apps |
 | <kbd>e</kbd> | Show or hide ended chats with nothing left running (hidden by default) |
+| <kbd>u</kbd> | Show LIMIT/H, the chat's percent of its agent's weekly limit per hour, with the agents it spawned (off by default) |
+| <kbd>w</kbd> | Show CONTEXT 3H, the chat's context size over the last three hours (off by default) |
 | <kbd>+</kbd> <kbd>-</kbd> | Refresh slower or faster |
 | <kbd>?</kbd> | All keys |
 
@@ -232,8 +286,10 @@ session by working directory, and marked `◌`.
 
 Titles, models, token counts and transcripts come from each harness's own
 files and databases, opened read-only. ainspect reads only the session
-variables from other processes' environments, sends nothing over the network,
-and acts on processes only when you, or the armed guardian, ask it to.
+variables from other processes' environments, sends nothing over the network
+except, while usage limits are shown, one request every few minutes for
+your Claude account's usage limits, with Claude Code's own sign-in, and acts on processes only when you, or the armed
+guardian, ask it to.
 
 </details>
 

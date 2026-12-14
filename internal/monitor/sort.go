@@ -41,6 +41,15 @@ func SortFunc(by string) (func(a, b *Group) bool, error) {
 		return func(a, b *Group) bool { return a.NetInRate+a.NetOutRate > b.NetInRate+b.NetOutRate }, nil
 	case "procs":
 		return func(a, b *Group) bool { return len(a.Procs) > len(b.Procs) }, nil
+	case "limit":
+		return func(a, b *Group) bool {
+			if a.LimitRate != b.LimitRate {
+				return a.LimitRate > b.LimitRate
+			}
+			return a.LimitUsed > b.LimitUsed
+		}, nil
+	case "context":
+		return func(a, b *Group) bool { return a.Context > b.Context }, nil
 	case "recent":
 		return func(a, b *Group) bool { return a.UpdatedAt.After(b.UpdatedAt) }, nil
 	case "state":

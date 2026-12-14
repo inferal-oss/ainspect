@@ -68,3 +68,46 @@ esac`)
 		t.Fatalf("resume %v", got)
 	}
 }
+
+func TestUsageAndLimits(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AINSPECT_PLUGIN_PATH", dir)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writePlugin(t, dir, "demo", `case "$1" in
+describe) echo '{"protocol":1,"name":"demo","usage":true,"limits":true}' ;;
+sessions) echo '{"sessions":[]}' ;;
+usage) [ -n "$2" ] || exit 3
+  echo '{"usage":[{"session":"s1","time":"2026-12-12T10:00:00Z","model":"m1","input":10,"output":5,"context":900,"context_window":1000}]}' ;;
+limits) echo '{"limits":[{"name":"weekly","window_seconds":604800,"resets_at":"2026-12-14T00:00:00Z","used_pct":42}]}' ;;
+esac`)
+	writePlugin(t, dir, "quiet", `echo '{"protocol":1,"name":"quiet"}'`)
+	r := Discover(context.Background())
+	var demo, quiet *Harness
+	for _, h := range r.Harnesses() {
+		switch h.Name() {
+		case "demo":
+			demo = h.(*Harness)
+		case "quiet":
+			quiet = h.(*Harness)
+		}
+	}
+	ctx := context.Background()
+	evs := demo.Usage(ctx, time.Now().Add(-time.Hour))
+	if len(evs) != 1 || evs[0].Session != "s1" || evs[0].Output != 5 || evs[0].Context != 900 || evs[0].ContextWindow != 1000 {
+		t.Fatalf("usage %+v", evs)
+	}
+	demo.Limits(ctx)
+	lims, err := demo.Limits(ctx)
+	if err != nil || len(lims) != 1 || lims[0].Window != 7*24*time.Hour || lims[0].Account != "demo" ||
+		len(lims[0].Points) != 2 || lims[0].Points[1].UsedPct != 42 {
+		t.Fatalf("limits %+v, %v", lims, err)
+	}
+	// A plugin that declares neither is never asked.
+	if evs := quiet.Usage(ctx, time.Now()); evs != nil {
+		t.Errorf("undeclared usage %+v", evs)
+	}
+	if lims, err := quiet.Limits(ctx); lims != nil || err != nil {
+		t.Errorf("undeclared limits %+v, %v", lims, err)
+	}
+}

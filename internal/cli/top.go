@@ -25,7 +25,7 @@ conversation in Claude Desktop / Codex Desktop.`,
 		},
 	}
 	cmd.Flags().DurationVarP(&opts.Interval, "interval", "i", time.Second, "refresh interval")
-	cmd.Flags().StringVarP(&opts.Sort, "sort", "s", "cpu", "initial sort: cpu, mem, disk, net, procs, recent")
+	cmd.Flags().StringVarP(&opts.Sort, "sort", "s", "cpu", "initial sort: cpu, mem, disk, net, procs, recent, state, limit, context")
 	cmd.Flags().BoolVar(&opts.ShowHosts, "hosts", true, "show shared hosts (codex app-server) and desktop apps")
 	cmd.Flags().BoolVar(&opts.Projects, "projects", true, "group chats by project (toggle with P)")
 	cmd.Flags().BoolVar(&opts.TakeOverARM, "take-over-arm", false, "have ARM's host guardian hold its steps while top runs (ARM acts again when top exits)")

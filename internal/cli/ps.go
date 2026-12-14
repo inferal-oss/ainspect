@@ -60,7 +60,7 @@ network rates. Suitable for scripts (--json) and quick checks.`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	cmd.Flags().BoolVarP(&groups, "groups", "g", false, "one line per chat, without process trees")
 	cmd.Flags().BoolVarP(&all, "all", "a", false, "include shared hosts (codex app-server) and desktop apps")
-	cmd.Flags().StringVarP(&sortBy, "sort", "s", "cpu", "sort by: cpu, mem, disk, net, procs, recent, state")
+	cmd.Flags().StringVarP(&sortBy, "sort", "s", "cpu", "sort by: cpu, mem, disk, net, procs, recent, state, limit, context")
 	return cmd
 }
 

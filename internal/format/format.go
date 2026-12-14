@@ -135,3 +135,20 @@ func Ports(ports []int) string {
 	}
 	return strings.Join(out, " ")
 }
+
+// Pct renders a percentage with the precision its size deserves: "62%",
+// "4.2%", "0.35%".
+func Pct(p float64) string {
+	switch {
+	case p >= 10 || p == 0:
+		return fmt.Sprintf("%.0f%%", p)
+	case p >= 1:
+		return fmt.Sprintf("%.1f%%", p)
+	case p >= 0.01:
+		return fmt.Sprintf("%.2f%%", p)
+	}
+	return "<0.01%"
+}
+
+// Until renders the time left until t coarsely: "40m", "16h", "3d".
+func Until(t, now time.Time) string { return Ago(now, t) }

@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/inferal-oss/ainspect/internal/harness"
+	"github.com/inferal-oss/ainspect/internal/harness/pi"
 	"github.com/inferal-oss/ainspect/internal/proc"
+	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
 // Harness reads omp's session files.
@@ -33,6 +35,7 @@ type Harness struct {
 	mu    sync.Mutex
 	files map[string]string // session ID → file, from the last lookup
 	meta  map[string]*meta  // by file
+	usage *usage.Follower
 }
 
 type meta struct {
@@ -63,12 +66,14 @@ func New() *Harness {
 		home, _ := os.UserHomeDir()
 		h.sessions = filepath.Join(home, ".omp", "agent", "sessions")
 	}
+	h.usage = pi.NewUsage("omp", h.sessions)
 	return h
 }
 
 // NewAt reads sessions under dir (for tests).
 func NewAt(dir string) *Harness {
-	return &Harness{sessions: dir, files: map[string]string{}, meta: map[string]*meta{}, cwdOf: proc.CWD}
+	return &Harness{sessions: dir, files: map[string]string{}, meta: map[string]*meta{}, cwdOf: proc.CWD,
+		usage: pi.NewUsage("omp", dir)}
 }
 
 func (h *Harness) Name() string         { return "omp" }
@@ -228,15 +233,15 @@ func (h *Harness) scan(file string, size int64) *meta {
 			continue
 		}
 		var e struct {
-			Type    string  `json:"type"`
-			Name    *string `json:"name"`
-			Usage   *usage  `json:"usage"`
+			Type    string      `json:"type"`
+			Name    *string     `json:"name"`
+			Usage   *tokenUsage `json:"usage"`
 			Message *struct {
 				Role     string          `json:"role"`
 				Content  json.RawMessage `json:"content"`
 				Provider string          `json:"provider"`
 				Model    string          `json:"model"`
-				Usage    *usage          `json:"usage"`
+				Usage    *tokenUsage     `json:"usage"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &e) != nil {
@@ -275,7 +280,7 @@ func (h *Harness) scan(file string, size int64) *meta {
 	return m
 }
 
-type usage struct {
+type tokenUsage struct {
 	TotalTokens int64 `json:"totalTokens"`
 }
 

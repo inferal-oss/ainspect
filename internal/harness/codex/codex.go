@@ -13,6 +13,7 @@ import (
 
 	"github.com/inferal-oss/ainspect/internal/agents"
 	"github.com/inferal-oss/ainspect/internal/harness"
+	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
 // SubagentWindow is how long finished child threads stay listed.
@@ -20,11 +21,15 @@ const SubagentWindow = 15 * time.Minute
 
 // Harness reads Codex's state under its home directory.
 type Harness struct {
+	dir   string
 	store *agents.CodexStore
+	usage *usage.Follower
 }
 
 // New reads Codex state under dir (usually agents.CodexDir()).
-func New(dir string) *Harness { return &Harness{store: agents.NewCodexStore(dir)} }
+func New(dir string) *Harness {
+	return &Harness{dir: dir, store: agents.NewCodexStore(dir), usage: newUsage(dir)}
+}
 
 func (h *Harness) Name() string         { return "codex" }
 func (h *Harness) Color() string        { return "#7aa2f7" }
