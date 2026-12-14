@@ -259,7 +259,7 @@ func (m *burnModel) tabAt(x int) int {
 		if x >= at && x < at+w {
 			return i
 		}
-		at += w
+		at += w + 1
 	}
 	return -1
 }
@@ -389,8 +389,9 @@ var (
 	burnTitle  = lipgloss.NewStyle().Foreground(theme.Title).Bold(true)
 	burnCursor = lipgloss.NewStyle().Foreground(theme.Accent).Bold(true)
 	burnRule   = lipgloss.NewStyle().Foreground(theme.Border)
-	burnTab    = lipgloss.NewStyle().Foreground(theme.Dim).Padding(0, 1)
-	burnTabOn  = lipgloss.NewStyle().Foreground(theme.Title).Background(theme.SelBg).Bold(true).Padding(0, 1)
+	burnTab    = lipgloss.NewStyle().Foreground(theme.Text).Background(theme.SelBg).Padding(0, 1)
+	burnTabOn  = lipgloss.NewStyle().Foreground(lipgloss.Color("#1e222a")).Bold(true).Padding(0, 1)
+	burnTop    = lipgloss.NewStyle().Foreground(theme.Text)
 	burnSelBg  = lipgloss.NewStyle().Background(theme.SelBg)
 )
 
@@ -405,12 +406,12 @@ func (m *burnModel) render() string {
 	var tabs []string
 	for i, a := range m.as {
 		if i == m.agent {
-			tabs = append(tabs, burnTabOn.Render(a.Agent))
+			tabs = append(tabs, burnTabOn.Background(theme.AgentColor(a.Agent)).Render(a.Agent))
 		} else {
 			tabs = append(tabs, burnTab.Render(a.Agent))
 		}
 	}
-	head := strings.Join(tabs, "")
+	head := strings.Join(tabs, " ")
 	if a := m.cur(); a != nil {
 		head += "  " + limitSummary(a)
 	}
@@ -481,21 +482,21 @@ func (m *burnModel) renderLoading() string {
 func limitSummary(a *usage.Analysis) string {
 	var line string
 	if mt := a.Meter; mt != nil {
-		line = psDim.Render(mt.Name+" ") + limitBar(mt.UsedPct, 20) + " " + theme.Grad(mt.UsedPct/100).Render(format.Pct(mt.UsedPct)) + psDim.Render(" · ")
+		line = burnTop.Render(mt.Name+" ") + limitBar(mt.UsedPct, 20) + " " + theme.Grad(mt.UsedPct/100).Render(format.Pct(mt.UsedPct)) + psDim.Render(" · ")
 	}
-	line += paceStyle(a, a.Pace).Render(rateOf(a, a.Pace)) + psDim.Render(" now")
+	line += paceStyle(a, a.Pace).Render(rateOf(a, a.Pace)) + burnTop.Render(" now")
 	if mt := a.Meter; mt != nil && !mt.ResetsAt.IsZero() {
 		switch {
 		case !mt.Full.IsZero():
 			line += psDim.Render(" · ") + burnErr.Render("runs out in ~"+format.Until(mt.Full, a.At)) +
-				psDim.Render(", "+span(mt.ResetsAt.Sub(mt.Full))+" before it resets "+when(mt.ResetsAt, a.At))
+				burnTop.Render(", "+span(mt.ResetsAt.Sub(mt.Full))+" before it resets "+when(mt.ResetsAt, a.At))
 		case a.Pace > 0:
-			line += psDim.Render(" · ") + burnOK.Render("lasts past its reset") + psDim.Render(" "+when(mt.ResetsAt, a.At))
+			line += psDim.Render(" · ") + burnOK.Render("lasts past its reset") + burnTop.Render(" "+when(mt.ResetsAt, a.At))
 		default:
-			line += psDim.Render(" · resets " + when(mt.ResetsAt, a.At))
+			line += burnTop.Render(" · resets " + when(mt.ResetsAt, a.At))
 		}
 	} else if a.Unit == "$" {
-		line += psDim.Render(" at list price · no limit reported")
+		line += burnTop.Render(" at list price · no limit reported")
 	}
 	return line
 }
