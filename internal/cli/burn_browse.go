@@ -179,6 +179,12 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.MouseClickMsg:
 		mo := msg.Mouse()
+		if mo.Button == tea.MouseLeft && mo.Y == 0 {
+			if i := m.tabAt(mo.X); i >= 0 && i != m.agent {
+				m.switchAgent(i - m.agent)
+			}
+			break
+		}
 		if i := m.offset + mo.Y - 2; mo.Button == tea.MouseLeft && mo.X < m.listW() && mo.Y >= 2 && i < len(m.items) && m.items[i].label == "" {
 			m.pick(i)
 		}
@@ -243,6 +249,19 @@ func (m *burnModel) switchAgent(d int) {
 	m.agent = (m.agent + d + len(m.as)) % len(m.as)
 	m.key = ""
 	m.list()
+}
+
+// tabAt is the agent whose tab is at column x, or -1.
+func (m *burnModel) tabAt(x int) int {
+	at := 0
+	for i, a := range m.as {
+		w := lipgloss.Width(burnTab.Render(a.Agent))
+		if x >= at && x < at+w {
+			return i
+		}
+		at += w
+	}
+	return -1
 }
 
 // cur is the agent shown.

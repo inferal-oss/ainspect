@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/inferal-oss/ainspect/internal/format"
@@ -68,6 +69,15 @@ func TestBurnBrowser(t *testing.T) {
 	m.press("right")
 	if m.cur().Agent != "y" || m.key != "" {
 		t.Fatalf("after right: %s %q", m.cur().Agent, m.key)
+	}
+	// Clicking a tab shows its agent.
+	m.Update(tea.MouseClickMsg{X: 1, Y: 0, Button: tea.MouseLeft})
+	if m.cur().Agent != "x" {
+		t.Fatalf("after clicking the first tab: %s", m.cur().Agent)
+	}
+	m.Update(tea.MouseClickMsg{X: 4, Y: 0, Button: tea.MouseLeft})
+	if m.cur().Agent != "y" {
+		t.Fatalf("after clicking the second tab: %s", m.cur().Agent)
 	}
 
 	m.press("+")
