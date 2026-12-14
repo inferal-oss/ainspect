@@ -24,7 +24,7 @@ import (
 // on the right: the whole agent (its pace, what to do, where the burn
 // goes, what changed) or one chat.
 
-// burnEvery is how often the browser refreshes the report.
+// burnEvery is how often the browser refreshes the report by default.
 const burnEvery = time.Minute
 
 // burnSpans are the spans + and - step through.
@@ -62,6 +62,7 @@ type burnModel struct {
 	as      []*usage.Analysis
 	names   map[string]harness.Session
 	at      time.Time
+	every   time.Duration // between refreshes
 	loading bool
 	again   bool         // load again when this one is done: the span changed
 	loads   int          // loads finished, so only the latest refresh tick counts
@@ -80,8 +81,8 @@ type burnModel struct {
 	height int
 }
 
-func runBurnBrowser(ctx context.Context, t *usage.Tracker, since format.Since, focus string) error {
-	m := &burnModel{ctx: ctx, tracker: t, since: since, focus: focus, width: 100, height: 30}
+func runBurnBrowser(ctx context.Context, t *usage.Tracker, since format.Since, focus string, every time.Duration) error {
+	m := &burnModel{ctx: ctx, tracker: t, since: since, focus: focus, every: every, width: 100, height: 30}
 	t.Progress = func(stage string) { m.stage.Store(stage) }
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
@@ -166,7 +167,7 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loads++
 		n := m.loads
-		return m, tea.Tick(burnEvery, func(time.Time) tea.Msg { return burnTick{n} })
+		return m, tea.Tick(m.interval(), func(time.Time) tea.Msg { return burnTick{n} })
 	case burnTick:
 		if msg.load == m.loads {
 			return m, m.load()
@@ -274,6 +275,14 @@ func (m *burnModel) tabAt(x int) int {
 		at += w + 1
 	}
 	return -1
+}
+
+// interval is how long the browser waits between refreshes.
+func (m *burnModel) interval() time.Duration {
+	if m.every <= 0 {
+		return burnEvery
+	}
+	return m.every
 }
 
 // cur is the agent shown.
@@ -453,7 +462,8 @@ func (m *burnModel) render() string {
 	case m.loading:
 		state += "  " + burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + psDim.Render(" refreshing "+m.reading())
 	case !m.at.IsZero():
-		state += psDim.Render(" · as of " + m.at.Local().Format("15:04"))
+		state += psDim.Render(" · ") + burnOK.Render("live") +
+			psDim.Render(" · updated "+m.at.Local().Format("15:04:05")+", every "+format.Span(m.interval()))
 	}
 	if m.status != "" {
 		state += "  " + burnWarn.Render(m.status)

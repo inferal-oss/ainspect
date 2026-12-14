@@ -28,6 +28,7 @@ func burnCmd() *cobra.Command {
 		agents []string
 		top    int
 		since  string
+		every  time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "burn [chat]",
@@ -38,10 +39,10 @@ which chats take it, each with the agents it spawned and its goal.
 
 Given a chat (an ID prefix or words of its title), explains that one.
 
-On a terminal it opens a browser: each line of where the burn goes opens
-onto the chats behind it, each chat onto its detail, and a hint or a change
-goes to its chat. --report prints the report instead, as does --json or
-output that isn't a terminal.`,
+On a terminal it opens a live browser, refreshed every minute (--every):
+a tab per agent, its chats ranked by burn on the left and the story of the
+one selected on the right. --report prints the report once instead, as does
+--json or output that isn't a terminal.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			from, err := burnSince(since)
@@ -50,11 +51,14 @@ output that isn't a terminal.`,
 			}
 			t := usage.NewTracker(all.Default()).Only(agents...)
 			if !asJSON && !report && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
+				if every < 5*time.Second {
+					return fmt.Errorf("--every %v is too often; use 5s or more", every)
+				}
 				focus := ""
 				if len(args) == 1 {
 					focus = args[0]
 				}
-				return runBurnBrowser(cmd.Context(), t, from, focus)
+				return runBurnBrowser(cmd.Context(), t, from, focus, every)
 			}
 			r := t.Refresh(cmd.Context(), time.Now())
 			span, note := burnSpan(from, r.At)
@@ -95,6 +99,7 @@ output that isn't a terminal.`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	cmd.Flags().BoolVar(&report, "report", false, "print the report instead of browsing it")
 	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
+	cmd.Flags().DurationVar(&every, "every", burnEvery, "how often the browser refreshes (at least 5s)")
 	cmd.Flags().IntVarP(&top, "top", "n", 8, "chats to list per agent (0 for all)")
 	cmd.Flags().StringVar(&since, "since", "24h", "what the breakdown covers: 3h, 5 days, a few weeks, yesterday, monday, 9am, dec 10…")
 	return cmd

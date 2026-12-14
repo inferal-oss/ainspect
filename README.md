@@ -128,7 +128,7 @@ cover any of them.
 | `ainspect guardian [--watch]` | Run the guardian without the UI |
 | `ainspect guardian log` / `restore` | Review and undo what the guardian did |
 | `ainspect usage [-a agent] [--json]` | Usage limits and the chats taking most of them this window |
-| `ainspect burn [chat] [-a agent] [--report]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
+| `ainspect burn [chat] [-a agent] [--since 3h] [--every 1m] [--report]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
 | `ainspect agents` | List built-in harnesses and plugins |
 
 `<chat>` is a session ID prefix, the PID of any of its processes, or a few
@@ -183,7 +183,8 @@ agent with its limit on top, its chats ranked by their share of the burn
 on the left (burning now, then earlier), and on the right the story of
 what is selected, the whole agent (pace, what to do, where the burn goes,
 what changed) or one chat. ←→ switch agents, `+`/`-` change the span.
-`--report` prints the report instead, as do `--json` and output that
+It is live: it refreshes every minute (`--every 10s` for more often) and
+the span moves with it. `--report` prints the report instead, as do `--json` and output that
 isn't a terminal.
 
 <details>
