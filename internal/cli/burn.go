@@ -100,7 +100,7 @@ one selected on the right. --report prints the report once instead, as does
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	cmd.Flags().BoolVar(&report, "report", false, "print the report instead of browsing it")
 	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
-	cmd.Flags().DurationVar(&every, "every", 0, "how often the browser refreshes (at least 5s); by default as transcripts change, or every minute")
+	cmd.Flags().DurationVar(&every, "every", 0, "refresh the browser on this schedule alone (at least 5s); by default it refreshes as transcripts change")
 	cmd.Flags().IntVarP(&top, "top", "n", 8, "chats to list per agent (0 for all)")
 	cmd.Flags().StringVar(&since, "since", "24h", "what the breakdown covers: 3h, 5 days, a few weeks, yesterday, monday, 9am, dec 10…")
 	return cmd

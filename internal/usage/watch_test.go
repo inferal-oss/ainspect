@@ -18,6 +18,10 @@ type watchedHarness struct {
 
 func (h watchedHarness) UsagePaths() []string { return h.paths() }
 
+type unwatched struct{ harness.Harness }
+
+func (unwatched) Usage(context.Context, time.Time) []harness.UsageEvent { return nil }
+
 func TestFollowerPaths(t *testing.T) {
 	dir := t.TempDir()
 	day := filepath.Join(dir, "2026", "12", "14")
@@ -30,12 +34,10 @@ func TestFollowerPaths(t *testing.T) {
 	}
 	f := NewFollower("test", 1, Source{Patterns: []string{filepath.Join(dir, "*", "*", "*", "*.jsonl")}})
 	got := f.Paths(time.Now().Add(-time.Hour))
-	// The day's log, its directory and those above it up to where the
-	// wildcards start, where a new day's directory appears.
-	for _, want := range []string{dir, filepath.Join(dir, "2026"), filepath.Join(dir, "2026", "12"), day, log} {
-		if !slices.Contains(got, want) {
-			t.Errorf("Paths lacks %s: %v", want, got)
-		}
+	// The day's log and where the wildcards start, not the directories
+	// in between (each would hold a file open per entry on macOS).
+	if !slices.Equal(got, []string{dir, log}) {
+		t.Errorf("Paths %v, want %v", got, []string{dir, log})
 	}
 }
 
@@ -65,8 +67,9 @@ func TestWatch(t *testing.T) {
 	case <-time.After(watchDelay + time.Second):
 	}
 
-	none := &Tracker{hs: []harness.Harness{watchedHarness{paths: func() []string { return nil }}}}
-	if none.Watch(ctx, 0, func() {}) {
-		t.Error("watching nothing")
+	// A harness whose usage can't be watched (a plugin's) is polled.
+	some := &Tracker{hs: []harness.Harness{watchedHarness{paths: func() []string { return []string{dir} }}, unwatched{}}}
+	if some.Watch(ctx, 0, func() {}) {
+		t.Error("all watched, with a plugin's usage among them")
 	}
 }

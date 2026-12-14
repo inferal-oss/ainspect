@@ -186,7 +186,8 @@ what changed) or one chat. ←→ switch agents, `+`/`-` change the span.
 It is live: it watches the transcripts and refreshes as they change (at
 most every 5 seconds), and otherwise every five minutes for the limits
 and the span moving with the time. Where the transcripts can't be watched
-(a plugin's), it refreshes every minute; `--every` sets how often. `--report` prints the report instead, as do `--json` and output that
+(a plugin's), it refreshes every minute. `--every 30s` refreshes on that
+schedule alone, without watching. `--report` prints the report instead, as do `--json` and output that
 isn't a terminal.
 
 <details>

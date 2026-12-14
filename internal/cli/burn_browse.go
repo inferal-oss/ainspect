@@ -91,13 +91,17 @@ type burnModel struct {
 	height int
 }
 
-// every is how often to refresh; 0 picks: every minute, or every five
-// when the transcripts can be watched.
+// every is how often to refresh; 0 picks: as the transcripts change and
+// every five minutes, or every minute when they can't all be watched.
 func runBurnBrowser(ctx context.Context, t *usage.Tracker, since format.Since, focus string, every time.Duration) error {
 	m := &burnModel{ctx: ctx, tracker: t, since: since, focus: focus, every: every, width: 100, height: 30}
 	t.Progress = func(stage string) { m.stage.Store(stage) }
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	p := tea.NewProgram(m, tea.WithContext(ctx))
-	m.watching = t.Watch(ctx, burnGap, func() { p.Send(burnChanged{}) })
+	if every == 0 { // a set interval is all the refreshing asked for
+		m.watching = t.Watch(ctx, burnGap, func() { p.Send(burnChanged{}) })
+	}
 	_, err := p.Run()
 	return err
 }
@@ -478,16 +482,16 @@ func (m *burnModel) render() string {
 
 	line(burnRule.Render(strings.Repeat("─", lw+1) + "┴" + strings.Repeat("─", max(m.width-lw-2, 0))))
 	state := psDim.Render(m.since.String())
-	switch {
-	case m.loading:
-		state += "  " + burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + psDim.Render(" refreshing "+m.reading())
-	case !m.at.IsZero():
+	if !m.at.IsZero() {
 		state += psDim.Render(" · ") + burnOK.Render("live") + psDim.Render(" · updated "+m.at.Local().Format("15:04:05"))
 		if m.watching {
 			state += psDim.Render(" as transcripts change")
 		} else {
 			state += psDim.Render(", every " + format.Span(m.interval()))
 		}
+	}
+	if m.loading {
+		state += "  " + burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + psDim.Render(" refreshing "+m.reading())
 	}
 	if m.status != "" {
 		state += "  " + burnWarn.Render(m.status)
