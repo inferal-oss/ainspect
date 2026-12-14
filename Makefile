@@ -36,8 +36,9 @@ check: vet test ## Vet and test
 linux: ## Cross-compile a Linux amd64 binary (./bin/ainspect-linux-amd64)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BINARY)-linux-amd64 ./cmd/$(BINARY)
 
-screenshot: ## Regenerate docs/screenshot.svg from synthetic data
+screenshot: ## Regenerate the README screenshots from synthetic data
 	go run ./tools/screenshot > docs/screenshot.svg
+	go run ./tools/screenshot -burn > docs/burn.svg
 
 clean: ## Remove build output
 	rm -rf bin

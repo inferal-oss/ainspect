@@ -1,10 +1,13 @@
-// Command screenshot renders ainspect's top view from synthetic data and
-// writes it as an SVG, for the README:
+// Command screenshot renders ainspect's top view (or, with -burn, the
+// burn browser) from synthetic data and writes it as an SVG, for the
+// README:
 //
 //	go run ./tools/screenshot > docs/screenshot.svg
+//	go run ./tools/screenshot -burn > docs/burn.svg
 package main
 
 import (
+	"flag"
 	"math"
 	"os"
 	"time"
@@ -25,6 +28,12 @@ const (
 func main() {
 	// The harnesses' own colours, without discovering local plugins.
 	all.RegisterColors(all.Builtins())
+	burn := flag.Bool("burn", false, "render the burn browser")
+	flag.Parse()
+	if *burn {
+		os.Stdout.WriteString(toSVG(burnFrame(), burnCols, burnRows))
+		return
+	}
 	var snaps []*monitor.Snapshot
 	start := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
 	for i := range 90 {

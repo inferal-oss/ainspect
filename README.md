@@ -48,7 +48,7 @@ use, and lets you act on it.
   or reopen the chat where it left off.
 - **Usage limits by chat.** See which chats are eating your weekly limit,
   in percent per hour, and when it runs out at this pace, closed chats
-  included. `ainspect burn` explains why: when the pace changed, how much
+  included. [`ainspect burn`](#where-your-limits-go) explains why: when the pace changed, how much
   goes to waiting, large contexts and repeats, which chats spawned hundreds
   of agents, which goals have no budget.
 - **Any harness.** Eight are built in; anything else plugs in with a small
@@ -82,6 +82,7 @@ make install        # to ~/.local/bin; PREFIX=/usr/local make install to change
 ainspect             # the live view
 ainspect ps          # a snapshot: every chat and its process tree
 ainspect agents      # which harnesses and plugins ainspect found
+ainspect burn        # what is using up your usage limits, and why
 ```
 
 In the live view, select a chat and press <kbd>enter</kbd> to jump to it,
@@ -160,35 +161,7 @@ Qwen Code report usage but no limits, so their chats are compared by usage
 at list price (pi and omp record their own cost). The first run reads a week of
 transcripts; later ones read only what was added.
 
-`ainspect burn` breaks the last day down. `--since` takes another span or a
-moment as you'd say it: `3h`, `5 days`, `a few weeks`, `yesterday`,
-`monday`, `9am`, `dec 10`. Usage is kept for 8 days, so it covers at most
-that.
-Every step re-sends the chat's whole context, so a step's cost is mostly its
-context size, whatever the step does. It shows:
-
-- **Pace:** the agent's pace this week, and the hour it stepped up or down.
-- **Where it goes:** the share of the burn spent re-reading context, in
-  steps above 300k tokens, in steps that only waited (sleep, polling a
-  process or an agent) or only read, and in repeats of a recent call.
-- **Chats:** each chat counted with the agents it spawned, along with its
-  goal (Codex goals) and whether that goal has a token budget.
-- **Hints:** the numbers that suggest an action, such as a chat checking
-  every 40 s that re-reads 240k tokens each time.
-
-`ainspect burn <chat>` details one chat.
-
-On a terminal, `ainspect burn` opens all this as a browser: a tab per
-agent with its limit on top, its chats ranked by their share of the burn
-on the left (burning now, then earlier), and on the right the story of
-what is selected, the whole agent (pace, what to do, where the burn goes,
-what changed) or one chat. ←→ switch agents, `+`/`-` change the span.
-It is live: it watches the transcripts and refreshes as they change (at
-most every 5 seconds), and otherwise every five minutes for the limits
-and the span moving with the time. Where the transcripts can't be watched
-(a plugin's), it refreshes every minute. `--every 30s` refreshes on that
-schedule alone, without watching. `--report` prints the report instead, as do `--json` and output that
-isn't a terminal.
+`ainspect burn` explains where the usage goes; see [below](#where-your-limits-go).
 
 <details>
 <summary>Keys in the live view</summary>
@@ -223,6 +196,43 @@ per call, and a call into its input and output; <kbd>x</kbd> cycles all of
 them; <kbd>End</kbd> follows live again.
 
 </details>
+
+## Where your limits go
+
+Your weekly limit is at 63% on a Tuesday, and you didn't do anything
+different. **`ainspect burn` tells you what did:** the hour the pace
+stepped up, the chat behind it, and what its steps were spending on —
+a chat polling its agents every minute and re-reading 250k tokens of
+context each time, say — and what to do about it.
+
+<img src="docs/burn.svg" alt="ainspect burn: Codex's weekly limit running out in hours; the chats ranked by their share of the burn, one benchmarking every crate at 56%; on the right the pace since it stepped up, what to do, where the burn goes and what changed" width="100%">
+
+Every step re-sends the chat's whole context, so a step's cost is mostly its
+context size, whatever the step does. For the last day (`--since` takes
+another span or moment as you'd say it: `3h`, `5 days`, `a few weeks`,
+`yesterday`, `monday`, `9am`, `dec 10`; usage is kept for 8 days), it shows:
+
+- **Pace:** the agent's pace this week, and the hour it stepped up or down.
+- **Where it goes:** the share of the burn spent re-reading context, in
+  steps above 300k tokens, in steps that only waited (sleep, polling a
+  process or an agent) or only read, and in repeats of a recent call.
+- **Chats:** each chat counted with the agents it spawned, along with its
+  goal (Codex goals) and whether that goal has a token budget.
+- **Hints:** the numbers that suggest an action, such as a chat checking
+  every 40 s that re-reads 240k tokens each time.
+
+`ainspect burn <chat>` details one chat.
+
+On a terminal it opens as a browser: a tab per agent with its limit on
+top, its chats ranked by their share of the burn on the left (burning now,
+then earlier), and on the right the story of what is selected, the whole
+agent (pace, what to do, where the burn goes, what changed) or one chat. ←→ switch agents, `+`/`-` change the span.
+It is live: it watches the transcripts and refreshes as they change (at
+most every 5 seconds), and otherwise every five minutes for the limits
+and the span moving with the time. Where the transcripts can't be watched
+(a plugin's), it refreshes every minute. `--every 30s` refreshes on that
+schedule alone, without watching. `--report` prints the report instead,
+as do `--json` and output that isn't a terminal.
 
 ## Guardian
 
@@ -325,7 +335,7 @@ contribution right now. To work on ainspect:
 ```sh
 make check        # gofmt, go vet for macOS and Linux, tests
 make build        # ./bin/ainspect
-make screenshot   # regenerate docs/screenshot.svg
+make screenshot   # regenerate the screenshots in docs/
 ```
 
 ## License
