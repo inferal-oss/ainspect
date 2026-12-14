@@ -128,7 +128,7 @@ cover any of them.
 | `ainspect guardian [--watch]` | Run the guardian without the UI |
 | `ainspect guardian log` / `restore` | Review and undo what the guardian did |
 | `ainspect usage [-a agent] [--json]` | Usage limits and the chats taking most of them this window |
-| `ainspect burn [chat] [-a agent]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
+| `ainspect burn [chat] [-a agent] [--report]` | Why the limits go: pace and when it changed, where it goes, which chats and agents, hints |
 | `ainspect agents` | List built-in harnesses and plugins |
 
 `<chat>` is a session ID prefix, the PID of any of its processes, or a few
@@ -174,6 +174,12 @@ context size, whatever the step does. It shows:
   every 40 s that re-reads 240k tokens each time.
 
 `ainspect burn <chat>` details one chat.
+
+On a terminal, `ainspect burn` opens all this as a browser. Each line of
+where the burn goes opens onto the chats behind it, each chat onto its
+detail, and enter on a hint or a change goes to its chat. `+`/`-` change
+the span and `o` opens every chat. `--report` prints the report instead,
+as do `--json` and output that isn't a terminal.
 
 <details>
 <summary>Keys in the live view</summary>

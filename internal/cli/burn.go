@@ -12,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/inferal-oss/ainspect/internal/format"
 	"github.com/inferal-oss/ainspect/internal/harness"
@@ -23,6 +24,7 @@ import (
 func burnCmd() *cobra.Command {
 	var (
 		asJSON bool
+		report bool
 		agents []string
 		top    int
 		hours  int
@@ -34,13 +36,25 @@ func burnCmd() *cobra.Command {
 where it goes (re-reading context, waiting, large contexts, repeats), and
 which chats take it, each with the agents it spawned and its goal.
 
-Given a chat (an ID prefix or words of its title), explains that one.`,
+Given a chat (an ID prefix or words of its title), explains that one.
+
+On a terminal it opens a browser: each line of where the burn goes opens
+onto the chats behind it, each chat onto its detail, and a hint or a change
+goes to its chat. --report prints the report instead, as does --json or
+output that isn't a terminal.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hours < 1 {
 				return fmt.Errorf("--hours must be at least 1, not %d", hours)
 			}
 			t := usage.NewTracker(all.Default()).Only(agents...)
+			if !asJSON && !report && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
+				focus := ""
+				if len(args) == 1 {
+					focus = args[0]
+				}
+				return runBurnBrowser(cmd.Context(), t, hours, focus)
+			}
 			r := t.Refresh(cmd.Context(), time.Now())
 			span := time.Duration(hours) * time.Hour
 			var as []*usage.Analysis
@@ -75,6 +89,7 @@ Given a chat (an ID prefix or words of its title), explains that one.`,
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	cmd.Flags().BoolVar(&report, "report", false, "print the report instead of browsing it")
 	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "only these agents (claude, codex, …); others are not read")
 	cmd.Flags().IntVarP(&top, "top", "n", 8, "chats to list per agent (0 for all)")
 	cmd.Flags().IntVar(&hours, "hours", 24, "hours the breakdown covers")
@@ -224,50 +239,10 @@ func familyName(f *usage.Family, names map[string]harness.Session) string {
 }
 
 func printBurn(a *usage.Analysis, names map[string]harness.Session, top int) {
-	// The headline: the limit, its pace, when it runs out.
-	head := agentHead(a.Agent) + "  "
-	if m := a.Meter; m != nil {
-		head += psDim.Render(m.Name+" ") + theme.Grad(m.UsedPct/100).Render(format.Pct(m.UsedPct)) + psDim.Render(" · ")
-	}
-	head += paceStyle(a, a.Pace).Render(rateOf(a, a.Pace))
-	if a.Pace > 0 {
-		head += psDim.Render(fmt.Sprintf(" (%s a day)", amount(a, a.Pace*24)))
-	}
-	if m := a.Meter; m != nil && !m.ResetsAt.IsZero() {
-		switch {
-		case !m.Full.IsZero():
-			head += psDim.Render(" · ") + burnErr.Render("runs out in ~"+format.Until(m.Full, a.At)) +
-				psDim.Render(", "+span(m.ResetsAt.Sub(m.Full))+" before it resets "+when(m.ResetsAt, a.At))
-		case a.Pace > 0:
-			head += psDim.Render(" · ") + burnOK.Render("lasts past its reset") + psDim.Render(" "+when(m.ResetsAt, a.At))
-		}
-	} else if a.Unit == "$" {
-		head += psDim.Render(" at list price · no limit reported")
-	}
-	lipgloss.Println(head)
-
+	lipgloss.Println(burnHead(a))
 	pad := strings.Repeat(" ", ansi.StringWidth(a.Agent)+2)
-	if c := a.Change; c != nil {
-		arrow := burnErr.Render("▲")
-		if c.After < c.Before {
-			arrow = burnOK.Render("▼")
-		}
-		lipgloss.Println(pad + arrow + " " + paceStyle(a, c.After).Render(rateOf(a, c.After)) +
-			psDim.Render(" since "+when(c.At, a.At)+" · was ") + paceStyle(a, c.Before).Render(rateOf(a, c.Before)) +
-			"   " + spark(a.Hourly, 56) + psDim.Render("  7 days"))
-	} else {
-		lipgloss.Println(pad + psDim.Render("steady this week   ") + spark(a.Hourly, 56) + psDim.Render("  7 days"))
-	}
-	if len(a.Windows) > 0 {
-		var parts []string
-		for _, w := range a.Windows {
-			if w.Emptied {
-				parts = append(parts, burnErr.Render("emptied")+psDim.Render(" "+when(w.At, a.At)))
-			} else {
-				parts = append(parts, psDim.Render("new window "+when(w.At, a.At)))
-			}
-		}
-		lipgloss.Println(pad + strings.Join(parts, psDim.Render(" · ")))
+	for _, l := range paceLines(a, 56) {
+		lipgloss.Println(pad + l)
 	}
 	if a.Total <= 0 {
 		return
@@ -276,98 +251,28 @@ func printBurn(a *usage.Analysis, names map[string]harness.Session, top int) {
 	// Where it goes.
 	lipgloss.Println()
 	lipgloss.Println("  " + burnSection.Render("WHERE IT GOES") + psDim.Render(fmt.Sprintf("  last %s · %s steps · each line a share of all of it", span(a.Span), format.Count(a.Steps))))
-	row := func(label string, f float64, note string) {
-		if f < 0.005 {
-			return
-		}
-		lipgloss.Println("    " + psText.Render(fmt.Sprintf("%-20s", label)) + shareStyle(f).Render(fmt.Sprintf("%4.0f%%", 100*f)) +
-			"  " + bar(f, 20) + "  " + psDim.Render(note))
+	for _, m := range metrics(a) {
+		lipgloss.Println("    " + metricLine(m))
 	}
-	row("re-reading context", a.CacheRead, fmt.Sprintf("every step re-sends it: %s typical, so a step costs ~%s", tokensOf(a.Context), perStep(a)))
-	row("above "+tokensOf(usage.LargeContext)+" context", a.Large, "a step there costs several times one at 100k")
-	row("waiting", a.Kinds[harness.StepWait], "steps that only waited: sleep, polling a process or an agent")
-	row("only reading", a.Kinds[harness.StepRead], "steps that only looked: cat, grep, sed -n, Read")
-	row("repeats", a.Repeats, "steps redoing a call made shortly before")
-	var kinds []string
-	for _, k := range []struct{ key, label string }{{harness.StepRun, "running"}, {harness.StepEdit, "editing"},
-		{harness.StepRead, "reading"}, {harness.StepWait, "waiting"}, {harness.StepAgents, "agents"}, {harness.StepReply, "replying"}, {"other", "other"}} {
-		if f := a.Kinds[k.key]; f >= 0.005 {
-			kinds = append(kinds, psText.Render(k.label)+" "+shareStyle(f).Render(fmt.Sprintf("%.0f%%", 100*f)))
-		}
-	}
-	lipgloss.Println("    " + psDim.Render(fmt.Sprintf("%-20s", "steps that were")) + strings.Join(kinds, psDim.Render(" · ")))
+	lipgloss.Println("    " + kindsLine(a))
 
 	// The chats, each with the agents it spawned.
 	lipgloss.Println()
 	lipgloss.Println("  " + burnSection.Render("CHATS") + psDim.Render(", with the agents they spawned"))
-	cols := []string{"PACE", "SHARE", "USED", "STEPS/H", "CONTEXT", "WAITING", "GOAL"}
-	if a.Unit == "$" {
-		cols[2] = "SPENT"
-	}
-	widths := []int{9, 6, 7, 8, 8, 8, 0}
-	nameW := 44
-	hdr := "    " + fmt.Sprintf("%-*s", nameW, "")
-	for i, c := range cols {
-		if widths[i] > 0 {
-			hdr += rpad(c, widths[i])
-		} else {
-			hdr += "  " + c
-		}
-	}
-	lipgloss.Println(psHeader.Render(hdr))
-	shown := 0
-	for _, f := range a.Families {
-		if f.Total <= 0 && f.Pace <= 0 {
-			continue
-		}
-		if top > 0 && shown == top {
-			break
-		}
-		shown++
-		name := truncate(familyName(f, names), nameW-2)
-		line := "    " + psText.Render(name) + strings.Repeat(" ", max(nameW-ansi.StringWidth(name), 1))
-		line += paceStyle(a, f.Pace).Render(rpad(rateOf(a, f.Pace), widths[0]))
-		line += shareStyle(f.Share).Render(rpad(fmt.Sprintf("%.0f%%", 100*f.Share), widths[1]))
-		line += psText.Render(rpad(amount(a, f.Used), widths[2]))
-		line += psText.Render(rpad(fmt.Sprintf("%.0f", f.StepsPerHour), widths[3]))
-		line += theme.Grad(float64(f.Context) / float64(2*usage.LargeContext)).Render(rpad(tokensOf(f.Context), widths[4]))
-		line += shareStyle(f.Waiting).Render(rpad(fmt.Sprintf("%.0f%%", 100*f.Waiting), widths[5]))
-		line += "  " + goalText(f.Goal, a.At)
-		lipgloss.Println(line)
-		if f.Members > 0 {
-			sub := fmt.Sprintf("↳ %d agents", f.Members)
-			if c := a.Change; c != nil && f.NewMembers > 0 {
-				sub += fmt.Sprintf(" · %d since %s", f.NewMembers, when(c.At, a.At))
-			}
-			if f.ActiveMembers > 0 {
-				sub += fmt.Sprintf(" · %d active in the last hour", f.ActiveMembers)
-			}
-			sub += fmt.Sprintf(" · %.0f%% of its burn", 100*f.SubShare)
-			lipgloss.Println("      " + psDim.Render(sub))
+	const nameW = 44
+	lipgloss.Println("    " + chatHeader(a, nameW))
+	for _, f := range shownFamilies(a, top) {
+		lipgloss.Println("    " + chatLine(a, f, names, nameW))
+		if l := membersLine(a, f); l != "" {
+			lipgloss.Println("      " + l)
 		}
 	}
 
-	if c := a.Change; c != nil && (len(c.Up) > 0 || len(c.Steady) > 0) {
+	if ls := changedLines(a, names, 44); len(ls) > 0 {
 		lipgloss.Println()
-		lipgloss.Println("  " + burnSection.Render("WHAT CHANGED") + psDim.Render(" "+when(c.At, a.At)))
-		for _, f := range c.Up {
-			note := ""
-			if f.NewMembers > 0 {
-				note = fmt.Sprintf(" · %d agents spawned since", f.NewMembers)
-			}
-			before := rateOf(a, f.Before)
-			if f.Before <= 0 {
-				before = "nothing"
-			}
-			lipgloss.Println("    " + burnErr.Render("+ ") + psText.Render(truncate(familyName(f, names), 44)) +
-				psDim.Render(" "+before+" → ") + paceStyle(a, f.After).Render(rateOf(a, f.After)) + psDim.Render(note))
-		}
-		for _, f := range c.Steady {
-			if f.After-f.Before >= 0.1*math.Abs(c.After-c.Before) {
-				continue // listed as growing
-			}
-			lipgloss.Println("    " + psDim.Render("= ") + psText.Render(truncate(familyName(f, names), 44)) +
-				psDim.Render(" "+rateOf(a, f.Before)+" before, "+rateOf(a, f.After)+" after"))
+		lipgloss.Println("  " + burnSection.Render("WHAT CHANGED") + psDim.Render(" "+when(a.Change.At, a.At)))
+		for _, l := range ls {
+			lipgloss.Println("    " + l.line)
 		}
 	}
 
@@ -468,47 +373,9 @@ func findFamily(as []*usage.Analysis, names map[string]harness.Session, q string
 }
 
 func printFamily(a *usage.Analysis, f *usage.Family, names map[string]harness.Session) {
-	lipgloss.Println(lipgloss.NewStyle().Bold(true).Foreground(theme.Title).Render(familyName(f, names)) +
-		"   " + agentHead(a.Agent) + psDim.Render(" · ") + goalText(f.Goal, a.At))
-	line := "  " + paceStyle(a, f.Pace).Render(rateOf(a, f.Pace)) + psDim.Render(" now · ") +
-		shareStyle(f.Share).Render(fmt.Sprintf("%.0f%%", 100*f.Share)) + psDim.Render(" of "+a.Agent+"'s pace · ")
-	if m := a.Meter; m != nil {
-		line += psText.Render(amount(a, f.Used)) + psDim.Render(" of the "+m.Name+" limit since "+when(m.ResetsAt.Add(-m.Window), a.At))
-	} else {
-		line += psText.Render(amount(a, f.Used)) + psDim.Render(" in the last "+span(a.Span))
-	}
-	lipgloss.Println(line)
-	lipgloss.Println("  " + psDim.Render(fmt.Sprintf("%-10s", "pace")) + spark(f.Hourly, 48) + psDim.Render("  last "+span(a.Span)))
-	ctx := fmt.Sprintf("%.0f steps/h · context %s, peaks %s", f.StepsPerHour, tokensOf(f.Context), tokensOf(f.Peak))
-	if f.Compactions > 0 {
-		ctx += fmt.Sprintf(", compacted %d times", f.Compactions)
-	}
-	lipgloss.Println("  " + psDim.Render(fmt.Sprintf("%-10s", "steps")) + psText.Render(ctx))
-	for _, k := range []struct{ key, label string }{{harness.StepRun, "running"}, {harness.StepEdit, "editing"},
-		{harness.StepRead, "reading"}, {harness.StepWait, "waiting"}, {harness.StepAgents, "agents"}, {harness.StepReply, "replying"}, {"other", "other"}} {
-		if v := f.Kinds[k.key]; v >= 0.005 {
-			note := ""
-			if k.key == harness.StepWait && f.WaitEvery > 0 {
-				note = psDim.Render("  every ~" + f.WaitEvery.Round(time.Second).String() + " while active")
-			}
-			lipgloss.Println("  " + psDim.Render(fmt.Sprintf("%-10s", k.label)) + shareStyle(v).Render(fmt.Sprintf("%4.0f%%", 100*v)) + "  " + bar(v, 24) + note)
-		}
-	}
-	if f.Large >= 0.005 {
-		lipgloss.Println("  " + psDim.Render(fmt.Sprintf("%-10s", "large")) + shareStyle(f.Large).Render(fmt.Sprintf("%4.0f%%", 100*f.Large)) +
-			"  " + bar(f.Large, 24) + psDim.Render("  in steps above "+tokensOf(usage.LargeContext)+" of context"))
-	}
-	if f.Repeats >= 0.005 {
-		lipgloss.Println("  " + psDim.Render(fmt.Sprintf("%-10s", "repeats")) + shareStyle(f.Repeats).Render(fmt.Sprintf("%4.0f%%", 100*f.Repeats)) +
-			"  " + bar(f.Repeats, 24) + psDim.Render("  redoing a recent call"))
-	}
-	if f.Members > 0 {
-		lipgloss.Println("  " + psDim.Render(fmt.Sprintf("%-10s", "spawned")) + psText.Render(fmt.Sprintf("%d agents", f.Members)) +
-			psDim.Render(fmt.Sprintf(" · %d active in the last hour · %.0f%% of the burn", f.ActiveMembers, 100*f.SubShare)))
-	}
-	for _, h := range a.Hints {
-		if h.Key == f.Key {
-			lipgloss.Println("  " + burnWarn.Render("› ") + hintText(a, h, names))
-		}
+	lipgloss.Println(familyTitle(a, f, names))
+	lipgloss.Println("  " + familyPace(a, f))
+	for _, l := range familyLines(a, f, names, 48) {
+		lipgloss.Println("  " + l)
 	}
 }
