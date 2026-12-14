@@ -178,11 +178,13 @@ context size, whatever the step does. It shows:
 
 `ainspect burn <chat>` details one chat.
 
-On a terminal, `ainspect burn` opens all this as a browser. Each line of
-where the burn goes opens onto the chats behind it, each chat onto its
-detail, and enter on a hint or a change goes to its chat. `+`/`-` change
-the span and `o` opens every chat. `--report` prints the report instead,
-as do `--json` and output that isn't a terminal.
+On a terminal, `ainspect burn` opens all this as a browser: a tab per
+agent with its limit on top, its chats ranked by their share of the burn
+on the left (burning now, then earlier), and on the right the story of
+what is selected, the whole agent (pace, what to do, where the burn goes,
+what changed) or one chat. ←→ switch agents, `+`/`-` change the span.
+`--report` prints the report instead, as do `--json` and output that
+isn't a terminal.
 
 <details>
 <summary>Keys in the live view</summary>

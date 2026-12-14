@@ -12,8 +12,9 @@ import (
 	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
-// TestBurnBrowser: agents and their sections start open and chats shut;
-// waiting opens onto the chat that waits; a hint goes to its chat, opened.
+// TestBurnBrowser: the list has the agent, then its chats by share of the
+// burn, burning now apart from earlier; the detail tells the agent's story
+// or the selected chat's; tabs switch agents; + steps the span.
 func TestBurnBrowser(t *testing.T) {
 	now := time.Now()
 	step := func(session, kind string, at time.Time) harness.UsageEvent {
@@ -23,65 +24,63 @@ func TestBurnBrowser(t *testing.T) {
 	for m := 1; m <= 50; m++ {
 		evs = append(evs, step("waits", harness.StepWait, now.Add(-time.Duration(m)*time.Minute)))
 	}
-	evs = append(evs, step("edits", harness.StepEdit, now.Add(-5*time.Minute)))
-	r := usage.Build("x", evs, nil, now)
-	m := &burnModel{open: map[string]bool{}, width: 160, height: 60, since: format.Since{Span: 24 * time.Hour}}
-	m.Update(burnLoaded{as: []*usage.Analysis{r.Analyze("x", 24*time.Hour)}, names: map[string]harness.Session{
-		"x:waits": {Title: "the waiting chat"}, "x:edits": {Title: "the editing chat"}}, at: now})
+	// The biggest chat has about half the burn: bars are to its scale, and
+	// the agent's own line (all of it) must not overflow them.
+	for m := 1; m <= 40; m++ {
+		evs = append(evs, step("edits", harness.StepEdit, now.Add(-5*time.Hour-time.Duration(m)*time.Minute)))
+	}
+	x := usage.Build("x", evs, nil, now).Analyze("x", 24*time.Hour)
+	y := usage.Build("y", []harness.UsageEvent{step("other", harness.StepRun, now.Add(-time.Minute))}, nil, now).Analyze("y", 24*time.Hour)
+	m := &burnModel{width: 160, height: 50, since: format.Since{Span: 24 * time.Hour}}
+	m.Update(burnLoaded{as: []*usage.Analysis{y, x}, at: now, names: map[string]harness.Session{
+		"x:waits": {Title: "the waiting chat"}, "x:edits": {Title: "the editing chat"}, "y:other": {Title: "another agent's chat"}}})
 
 	out := ansi.Strip(m.render())
-	for _, want := range []string{"WHERE IT GOES", "▸ waiting", "the waiting chat", "the editing chat", "WORTH A LOOK"} {
+	for _, want := range []string{"All of", "BURNING NOW", "EARLIER IN THE 24H", "PACE", "WHERE IT GOES", "WHAT TO DO"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("%q missing:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "steps/h · context") {
-		t.Fatalf("a chat's detail shown before it was opened:\n%s", out)
+	if !strings.Contains(out, "most in the waiting chat") {
+		t.Fatalf("waiting doesn't name the chat behind it:\n%s", out)
 	}
-
-	// Waiting opens onto the chats behind it.
-	m.selectID("a:x/m/wait")
-	m.key("enter")
-	var behind []string
-	for _, r := range m.rows {
-		if r.parent == "a:x/m/wait" {
-			behind = append(behind, r.jump)
+	order := []string{}
+	for _, it := range m.items {
+		if it.f != nil {
+			order = append(order, it.f.ID)
 		}
 	}
-	if len(behind) != 1 || behind[0] != "x:waits" {
-		t.Fatalf("behind waiting: %v", behind)
+	if m.cur().Agent != "x" || strings.Join(order, " ") != "waits edits" {
+		t.Fatalf("agent %s, list %v", m.cur().Agent, order)
 	}
 
-	// A hint about a chat goes to it, opened.
-	for i, r := range m.rows {
-		if strings.HasPrefix(r.id, "a:x/hints/") && r.jump == "x:waits" {
-			m.sel = i
-		}
+	// Down selects the first chat, passing over its label.
+	m.press("down")
+	if out = ansi.Strip(m.render()); m.key != "x:waits" || !strings.Contains(out, "steps/h · context") {
+		t.Fatalf("selected %q:\n%s", m.key, out)
 	}
-	m.key("enter")
-	if c := m.cur(); c == nil || c.id != "f:x:waits" || !m.isOpen(c.id) {
-		t.Fatalf("hint went to %+v", c)
+	// A refresh keeps the selection.
+	m.Update(burnLoaded{as: []*usage.Analysis{x, y}, at: now})
+	if m.key != "x:waits" || m.cur().Agent != "x" {
+		t.Fatalf("after a refresh: %s %q", m.cur().Agent, m.key)
 	}
-	if out = ansi.Strip(m.render()); !strings.Contains(out, "steps/h · context") {
-		t.Fatalf("chat detail not shown:\n%s", out)
+	// Right goes to the next agent, at its overview.
+	m.press("right")
+	if m.cur().Agent != "y" || m.key != "" {
+		t.Fatalf("after right: %s %q", m.cur().Agent, m.key)
 	}
-	// Left shuts it, left again goes up to the chats.
-	m.key("left")
-	m.key("left")
-	if c := m.cur(); c == nil || c.id != "a:x/chats" {
-		t.Fatalf("left went to %+v", c)
-	}
-	m.key("+")
+
+	m.press("+")
 	if m.since.Span != 48*time.Hour {
 		t.Errorf("span %v after +, want 48h", m.since)
 	}
-	m.key("-")
-	m.key("-")
+	m.press("-")
+	m.press("-")
 	if m.since.Span != 12*time.Hour {
 		t.Errorf("span %v after - -, want 12h", m.since)
 	}
 	m.since = format.Since{Span: 5 * time.Hour} // between steps: + goes to the next longer
-	if m.key("+"); m.since.Span != 6*time.Hour {
+	if m.press("+"); m.since.Span != 6*time.Hour {
 		t.Errorf("span %v after + from 5h, want 6h", m.since)
 	}
 }

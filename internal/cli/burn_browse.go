@@ -19,10 +19,10 @@ import (
 	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
-// The burn browser shows the burn report as a tree: each agent, where its
-// burn goes, its chats and what changed, folded open or shut. A line of
-// where the burn goes opens onto the chats behind it; a chat opens onto
-// its detail; a hint or a change jumps to its chat.
+// The burn browser: an agent at a time (its tab, with its limit on top),
+// its chats ranked by burn on the left, and the story of what is selected
+// on the right: the whole agent (its pace, what to do, where the burn
+// goes, what changed) or one chat.
 
 // burnEvery is how often the browser refreshes the report.
 const burnEvery = time.Minute
@@ -30,16 +30,6 @@ const burnEvery = time.Minute
 // burnSpans are the spans + and - step through.
 var burnSpans = []time.Duration{time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour,
 	48 * time.Hour, 72 * time.Hour, 7 * 24 * time.Hour, usage.Keep}
-
-type burnRow struct {
-	id, parent string
-	depth      int
-	text       string
-	fold       bool   // opens onto rows below it
-	jump       string // the chat (family key) it is about, for enter
-	note       string // explains the row, in the footer while it is selected
-	gap        bool   // spacing or a label: not selectable
-}
 
 type burnLoaded struct {
 	as    []*usage.Analysis
@@ -55,11 +45,18 @@ type burnSpin struct{}
 
 var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+// burnItem is a line of the list: the whole agent (f nil), a chat, or a
+// label between them.
+type burnItem struct {
+	f     *usage.Family
+	label string
+}
+
 type burnModel struct {
 	ctx     context.Context
 	tracker *usage.Tracker
 	since   format.Since // what the breakdown covers
-	focus   string       // a chat to open on the first load (an ID or words of its title)
+	focus   string       // a chat to select on the first load (an ID or words of its title)
 
 	as      []*usage.Analysis
 	names   map[string]harness.Session
@@ -70,16 +67,18 @@ type burnModel struct {
 	frame   int          // of the spinner
 	status  string       // an error or a note, shown in the footer
 
-	open   map[string]bool // folds the viewer opened or shut; others take their default
-	rows   []burnRow
-	sel    int
-	offset int
+	agent  int        // the tab
+	items  []burnItem // the agent's list
+	sel    int        // in items
+	key    string     // the selected chat's key ("" for the agent), kept across refreshes
+	offset int        // of the list
+	scroll int        // of the detail
 	width  int
 	height int
 }
 
 func runBurnBrowser(ctx context.Context, t *usage.Tracker, since format.Since, focus string) error {
-	m := &burnModel{ctx: ctx, tracker: t, since: since, focus: focus, open: map[string]bool{}, width: 100, height: 30}
+	m := &burnModel{ctx: ctx, tracker: t, since: since, focus: focus, width: 100, height: 30}
 	t.Progress = func(stage string) { m.stage.Store(stage) }
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
@@ -133,24 +132,30 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.build()
+		m.list()
 	case burnLoaded:
 		m.loading = false
+		var cur string
+		if a := m.cur(); a != nil {
+			cur = a.Agent
+		}
 		m.as, m.names, m.at = msg.as, msg.names, msg.at
 		urgency(m.as)
+		m.agent = max(slices.IndexFunc(m.as, func(a *usage.Analysis) bool { return a.Agent == cur }), 0)
 		m.status = ""
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
-		m.build()
 		if m.focus != "" {
 			if a, f, err := findFamily(m.as, m.names, m.focus); err != nil {
 				m.status = err.Error()
 			} else {
-				m.jumpTo(a.Agent, f.Key)
+				m.agent = slices.Index(m.as, a)
+				m.key = f.Key
 			}
 			m.focus = ""
 		}
+		m.list()
 		return m, tea.Tick(burnEvery, func(time.Time) tea.Msg { return burnTick{} })
 	case burnTick:
 		return m, m.load()
@@ -160,29 +165,28 @@ func (m *burnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.spin()
 		}
 	case tea.KeyPressMsg:
-		return m, m.key(msg.String())
+		return m, m.press(msg.String())
 	case tea.MouseWheelMsg:
-		switch msg.Mouse().Button {
-		case tea.MouseWheelUp:
-			m.move(-3)
-		case tea.MouseWheelDown:
-			m.move(3)
+		mo := msg.Mouse()
+		d := 3
+		if mo.Button == tea.MouseWheelUp {
+			d = -3
+		}
+		if mo.X < m.listW() {
+			m.move(d)
+		} else {
+			m.scroll = max(m.scroll+d, 0)
 		}
 	case tea.MouseClickMsg:
-		if mo := msg.Mouse(); mo.Button == tea.MouseLeft {
-			if i := m.offset + mo.Y - 1; mo.Y >= 1 && i < len(m.rows) && !m.rows[i].gap {
-				if m.sel == i {
-					m.activate()
-				} else {
-					m.sel = i
-				}
-			}
+		mo := msg.Mouse()
+		if i := m.offset + mo.Y - 2; mo.Button == tea.MouseLeft && mo.X < m.listW() && mo.Y >= 2 && i < len(m.items) && m.items[i].label == "" {
+			m.pick(i)
 		}
 	}
 	return m, nil
 }
 
-func (m *burnModel) key(k string) tea.Cmd {
+func (m *burnModel) press(k string) tea.Cmd {
 	switch k {
 	case "q", "esc", "ctrl+c":
 		return tea.Quit
@@ -190,41 +194,18 @@ func (m *burnModel) key(k string) tea.Cmd {
 		m.move(-1)
 	case "down", "j":
 		m.move(1)
-	case "pgup", "ctrl+b":
-		m.move(-m.page())
-	case "pgdown", "ctrl+f", " ":
-		m.move(m.page())
 	case "home", "g":
-		m.move(-len(m.rows))
+		m.move(-len(m.items))
 	case "end", "G":
-		m.move(len(m.rows))
-	case "enter", "tab":
-		m.activate()
-	case "right", "l":
-		if r := m.cur(); r != nil && r.fold && !m.isOpen(r.id) {
-			m.setOpen(r.id, true)
-		} else {
-			m.move(1)
-		}
-	case "left", "h":
-		if r := m.cur(); r != nil && r.fold && m.isOpen(r.id) {
-			m.setOpen(r.id, false)
-		} else if r != nil && r.parent != "" {
-			m.selectID(r.parent)
-		}
-	case "o": // open every chat in sight, or shut them all
-		openAll := false
-		for _, r := range m.rows {
-			if strings.HasPrefix(r.id, "f:") && !m.isOpen(r.id) {
-				openAll = true
-			}
-		}
-		for _, r := range m.rows {
-			if strings.HasPrefix(r.id, "f:") {
-				m.open[r.id] = openAll
-			}
-		}
-		m.build()
+		m.move(len(m.items))
+	case "left", "h", "shift+tab":
+		m.switchAgent(-1)
+	case "right", "l", "tab":
+		m.switchAgent(1)
+	case "pgdown", "ctrl+f", " ", "J":
+		m.scroll += max(m.bodyH()-2, 1)
+	case "pgup", "ctrl+b", "K":
+		m.scroll = max(m.scroll-max(m.bodyH()-2, 1), 0)
 	case "+", "=":
 		return m.setSpan(1)
 	case "-", "_":
@@ -255,280 +236,233 @@ func (m *burnModel) setSpan(d int) tea.Cmd {
 	return m.load()
 }
 
-// activate opens or shuts the selected fold, or goes to the chat the line
-// is about.
-func (m *burnModel) activate() {
-	r := m.cur()
-	switch {
-	case r == nil:
-	case r.jump != "" && !strings.HasPrefix(r.id, "f:"):
-		for _, a := range m.as {
-			if strings.HasPrefix(r.id, "a:"+a.Agent+"/") {
-				m.jumpTo(a.Agent, r.jump)
-			}
-		}
-	case r.fold:
-		m.setOpen(r.id, !m.isOpen(r.id))
+func (m *burnModel) switchAgent(d int) {
+	if len(m.as) < 2 {
+		return
 	}
+	m.agent = (m.agent + d + len(m.as)) % len(m.as)
+	m.key = ""
+	m.list()
 }
 
-// jumpTo opens a chat's agent, its chats and the chat, and selects it.
-func (m *burnModel) jumpTo(agent, key string) {
-	m.open["a:"+agent] = true
-	m.open["a:"+agent+"/chats"] = true
-	m.open["f:"+key] = true
-	m.build()
-	m.selectID("f:" + key)
-	// Show as much of the chat's detail as fits.
-	m.offset = min(m.sel, max(len(m.rows)-m.page(), 0))
-}
-
-func (m *burnModel) cur() *burnRow {
-	if m.sel < 0 || m.sel >= len(m.rows) {
+// cur is the agent shown.
+func (m *burnModel) cur() *usage.Analysis {
+	if m.agent < 0 || m.agent >= len(m.as) {
 		return nil
 	}
-	return &m.rows[m.sel]
+	return m.as[m.agent]
 }
 
-func (m *burnModel) selectID(id string) {
-	for i, r := range m.rows {
-		if r.id == id {
-			m.sel = i
-			m.scroll()
-			return
+// list lays out the agent's list: the agent itself, then its chats
+// burning now, then those that burned earlier in the span, each ranked
+// by its share of the span's burn. The selection stays on its chat.
+func (m *burnModel) list() {
+	m.items = m.items[:0]
+	a := m.cur()
+	if a == nil {
+		return
+	}
+	m.items = append(m.items, burnItem{})
+	var now, earlier []*usage.Family
+	for _, f := range shownFamilies(a, 0) {
+		if f.Pace > 0 {
+			now = append(now, f)
+		} else {
+			earlier = append(earlier, f)
 		}
 	}
+	for _, part := range []struct {
+		label string
+		fs    []*usage.Family
+	}{{"BURNING NOW", now}, {"EARLIER IN THE " + strings.ToUpper(span(a.Span)), earlier}} {
+		if len(part.fs) == 0 {
+			continue
+		}
+		sort.SliceStable(part.fs, func(i, j int) bool { return part.fs[i].Total > part.fs[j].Total })
+		m.items = append(m.items, burnItem{label: part.label})
+		for _, f := range part.fs {
+			m.items = append(m.items, burnItem{f: f})
+		}
+	}
+	m.sel = 0
+	for i, it := range m.items {
+		if it.f != nil && it.f.Key == m.key {
+			m.sel = i
+		}
+	}
+	m.key = m.selKey()
+	m.keepInView()
 }
 
+func (m *burnModel) selKey() string {
+	if m.sel < len(m.items) && m.items[m.sel].f != nil {
+		return m.items[m.sel].f.Key
+	}
+	return ""
+}
+
+func (m *burnModel) pick(i int) {
+	if i != m.sel {
+		m.scroll = 0
+	}
+	m.sel = i
+	m.key = m.selKey()
+	m.keepInView()
+}
+
+// move steps the selection over the list, past its labels.
 func (m *burnModel) move(d int) {
-	last := max(len(m.rows)-1, 0)
-	m.sel = min(max(m.sel+d, 0), last)
+	if len(m.items) == 0 {
+		return
+	}
+	i := min(max(m.sel+d, 0), len(m.items)-1)
 	step := 1
 	if d < 0 {
 		step = -1
 	}
-	// Spacing and labels are passed over, back the other way at an end.
-	for range 2 {
-		for m.sel >= 0 && m.sel <= last && len(m.rows) > 0 && m.rows[m.sel].gap {
-			m.sel += step
-		}
-		if m.sel >= 0 && m.sel <= last {
-			break
-		}
-		m.sel = min(max(m.sel, 0), last)
-		step = -step
+	for i >= 0 && i < len(m.items) && m.items[i].label != "" {
+		i += step
 	}
-	m.scroll()
+	if i < 0 || i >= len(m.items) {
+		return
+	}
+	m.pick(i)
 }
 
-// page is the number of rows that fit between the title and the footer's
-// two lines.
-func (m *burnModel) page() int { return max(m.height-3, 1) }
-
-func (m *burnModel) scroll() {
+func (m *burnModel) keepInView() {
+	h := m.bodyH()
 	if m.sel < m.offset {
 		m.offset = m.sel
 	}
-	if m.sel >= m.offset+m.page() {
-		m.offset = m.sel - m.page() + 1
+	if m.sel >= m.offset+h {
+		m.offset = m.sel - h + 1
 	}
-	m.offset = min(m.offset, max(len(m.rows)-m.page(), 0))
+	m.offset = max(min(m.offset, len(m.items)-h), 0)
+	if m.sel <= 1 {
+		m.offset = 0
+	}
 }
 
-// isOpen says whether a fold is open: as the viewer left it, else the
-// most pressing agent is open (the others show their one-line summary),
-// with its hints, chats and where its burn goes; what changed, the lines
-// of where it goes and the chats are shut.
-func (m *burnModel) isOpen(id string) bool {
-	if v, ok := m.open[id]; ok {
-		return v
+// The screen: two header lines (the tabs and the limit, then a rule), the
+// body, a rule and the footer's two lines.
+func (m *burnModel) bodyH() int { return max(m.height-5, 3) }
+
+func (m *burnModel) listW() int { return min(max(m.width/3, 28), 46) }
+
+func (m *burnModel) detailW() int { return max(m.width-m.listW()-3, 20) }
+
+// reading names what the load is reading now.
+func (m *burnModel) reading() string {
+	if s, _ := m.stage.Load().(string); s != "" {
+		return s + "…"
 	}
-	agent, section, _ := strings.Cut(strings.TrimPrefix(id, "a:"), "/")
-	switch {
-	case !strings.HasPrefix(id, "a:"):
-		return false // a chat
-	case section == "":
-		return len(m.as) > 0 && m.as[0].Agent == agent
-	case section == "changed", strings.HasPrefix(section, "m/"):
-		return false
-	}
-	return true
+	return "usage…"
 }
 
-func (m *burnModel) setOpen(id string, v bool) {
-	m.open[id] = v
-	m.build()
-	m.selectID(id)
+func (m *burnModel) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
 }
 
-// build lays the report out as rows, keeping the selection on the same
-// row. Each agent is a summary line, then what is worth a look (the
-// hints, by chat), its chats, where its burn goes and what changed.
-func (m *burnModel) build() {
-	var keep string
-	if r := m.cur(); r != nil {
-		keep = r.id
+var (
+	burnTitle  = lipgloss.NewStyle().Foreground(theme.Title).Bold(true)
+	burnCursor = lipgloss.NewStyle().Foreground(theme.Accent).Bold(true)
+	burnRule   = lipgloss.NewStyle().Foreground(theme.Border)
+	burnTab    = lipgloss.NewStyle().Foreground(theme.Dim).Padding(0, 1)
+	burnTabOn  = lipgloss.NewStyle().Foreground(theme.Title).Background(theme.SelBg).Bold(true).Padding(0, 1)
+	burnSelBg  = lipgloss.NewStyle().Background(theme.SelBg)
+)
+
+func (m *burnModel) render() string {
+	if m.as == nil {
+		return m.renderLoading()
 	}
-	m.rows = m.rows[:0]
-	add := func(r burnRow) { m.rows = append(m.rows, r) }
-	gap := func(id string) { add(burnRow{id: id, gap: true}) }
-	sparkW := min(max(m.width-60, 12), 56)
-	nameW := min(max(m.width-75, 20), 44)
+	var b strings.Builder
+	line := func(s string) { b.WriteString(ansi.Truncate(s, m.width, "…") + "\n") }
+
+	// The tabs, then the shown agent's limit and how long it lasts.
+	var tabs []string
 	for i, a := range m.as {
-		aid := "a:" + a.Agent
-		if i > 0 {
-			gap(aid + "/gap")
-		}
-		add(burnRow{id: aid, text: burnCard(a), fold: true})
-		if !m.isOpen(aid) {
-			continue
-		}
-		for i, l := range paceLines(a, sparkW) {
-			add(burnRow{id: fmt.Sprintf("%s/pace%d", aid, i), parent: aid, depth: 1, text: l})
-		}
-		if a.Total <= 0 {
-			continue
-		}
-
-		// Worth a look: the hints, those about a chat under its name.
-		if len(a.Hints) > 0 {
-			hid := aid + "/hints"
-			gap(hid + "/gap")
-			add(burnRow{id: hid, parent: aid, depth: 1, fold: true, text: burnSection.Render("WORTH A LOOK") +
-				psDim.Render(fmt.Sprintf("  %d hints", len(a.Hints))), note: "what the numbers suggest doing; enter on one goes to its chat"})
-			if m.isOpen(hid) {
-				var keys []string
-				byKey := map[string][]usage.Hint{}
-				for _, h := range a.Hints {
-					if h.Key != "" && byKey[h.Key] == nil {
-						keys = append(keys, h.Key)
-					}
-					if h.Key != "" {
-						byKey[h.Key] = append(byKey[h.Key], h)
-					}
-				}
-				// The agent's own first, then each chat's.
-				for j, h := range a.Hints {
-					if h.Key == "" {
-						add(burnRow{id: fmt.Sprintf("%s/all%d", hid, j), parent: hid, depth: 2, text: burnWarn.Render("› ") + psText.Render(h.Text)})
-					}
-				}
-				for _, k := range keys {
-					gid := hid + "/" + k
-					name := k
-					for _, f := range a.Families {
-						if f.Key == k {
-							name = familyName(f, m.names)
-						}
-					}
-					add(burnRow{id: gid, parent: hid, depth: 2, fold: true, jump: k,
-						text: lipgloss.NewStyle().Bold(true).Foreground(theme.Title).Render(truncate(name, 60)) +
-							psDim.Render(fmt.Sprintf("  %d hints", len(byKey[k])))})
-					if m.isOpen(gid) {
-						for j, h := range byKey[k] {
-							add(burnRow{id: fmt.Sprintf("%s/%d", gid, j), parent: gid, depth: 3, jump: k, text: psText.Render(hintBody(h))})
-						}
-					}
-				}
-			}
-		}
-
-		// The chats, burning now first, each opening onto its detail.
-		cid := aid + "/chats"
-		fams := shownFamilies(a, 0)
-		var now, idle []*usage.Family
-		for _, f := range fams {
-			if f.Pace > 0 {
-				now = append(now, f)
-			} else {
-				idle = append(idle, f)
-			}
-		}
-		gap(cid + "/gap")
-		add(burnRow{id: cid, parent: aid, depth: 1, fold: true, text: burnSection.Render("CHATS") +
-			psDim.Render(fmt.Sprintf("  %d burning now · %d earlier in the %s", len(now), len(idle), span(a.Span))),
-			note: "each with the agents it spawned; enter opens one"})
-		if m.isOpen(cid) {
-			add(burnRow{id: cid + "/header", parent: cid, depth: 2, gap: true, text: chatHeader(a, nameW)})
-			for _, part := range []struct {
-				label string
-				fams  []*usage.Family
-			}{{"", now}, {"idle now", idle}} {
-				if len(part.fams) == 0 {
-					continue
-				}
-				if part.label != "" && len(now) > 0 {
-					add(burnRow{id: cid + "/" + part.label, parent: cid, depth: 2, gap: true, text: psDim.Render(part.label)})
-				}
-				for _, f := range part.fams {
-					fid := "f:" + f.Key
-					add(burnRow{id: fid, parent: cid, depth: 2, fold: true, jump: f.Key, text: chatLine(a, f, m.names, nameW),
-						note: "PACE now · SHARE of the agent's pace · USED of this window · CONTEXT typical · WAITING share of its burn"})
-					if !m.isOpen(fid) {
-						continue
-					}
-					detail := []string{familyPace(a, f)}
-					if l := membersLine(a, f); l != "" {
-						detail = append(detail, l)
-					}
-					for i, l := range append(detail, familyLines(a, f, m.names, sparkW)...) {
-						add(burnRow{id: fmt.Sprintf("%s/%d", fid, i), parent: fid, depth: 3, text: l})
-					}
-				}
-			}
-		}
-
-		// Where it goes, each line opening onto the chats behind it.
-		wid := aid + "/where"
-		gap(wid + "/gap")
-		add(burnRow{id: wid, parent: aid, depth: 1, fold: true, text: burnSection.Render("WHERE IT GOES") +
-			psDim.Render(fmt.Sprintf("  %s steps in the %s", format.Count(a.Steps), span(a.Span))),
-			note: "each line a share of all the burn; enter on one shows the chats behind it"})
-		if m.isOpen(wid) {
-			for _, mt := range metrics(a) {
-				mid := aid + "/m/" + mt.key
-				add(burnRow{id: mid, parent: wid, depth: 2, fold: mt.of != nil, note: mt.note,
-					text: psText.Render(fmt.Sprintf("%-20s", mt.label)) + shareStyle(mt.share).Render(fmt.Sprintf("%4.0f%%", 100*mt.share)) + "  " + bar(mt.share, 20)})
-				if mt.of != nil && m.isOpen(mid) {
-					for _, c := range behind(a, mt) {
-						add(burnRow{id: mid + "/" + c.f.Key, parent: mid, depth: 3, jump: c.f.Key,
-							note: fmt.Sprintf("%.0f%% of this chat's own burn", 100*mt.of(c.f)),
-							text: psText.Render(fmt.Sprintf("%-*s", nameW, truncate(familyName(c.f, m.names), nameW-2))) +
-								shareStyle(c.share).Render(fmt.Sprintf("%4.0f%%", 100*c.share)) + psDim.Render(" of it")})
-					}
-				}
-			}
-			add(burnRow{id: aid + "/kinds", parent: wid, depth: 2, text: kindsLine(a), note: "what each step did, by the tools it called"})
-		}
-
-		if ls := changedLines(a, m.names, nameW); len(ls) > 0 {
-			chid := aid + "/changed"
-			gap(chid + "/gap")
-			add(burnRow{id: chid, parent: aid, depth: 1, fold: true, text: burnSection.Render("WHAT CHANGED") +
-				psDim.Render(" when the pace stepped, "+when(a.Change.At, a.At)), note: "the chats that grew, then those that made up the pace before"})
-			if m.isOpen(chid) {
-				for _, l := range ls {
-					add(burnRow{id: chid + "/" + l.key, parent: chid, depth: 2, text: l.line, jump: l.key})
-				}
-			}
+		if i == m.agent {
+			tabs = append(tabs, burnTabOn.Render(a.Agent))
+		} else {
+			tabs = append(tabs, burnTab.Render(a.Agent))
 		}
 	}
-	m.sel = min(m.sel, max(len(m.rows)-1, 0))
-	if keep != "" {
-		m.selectID(keep)
+	head := strings.Join(tabs, "")
+	if a := m.cur(); a != nil {
+		head += "  " + limitSummary(a)
 	}
-	if r := m.cur(); r != nil && r.gap {
-		m.move(1)
+	line(head)
+	lw, dw := m.listW(), m.detailW()
+	line(burnRule.Render(strings.Repeat("─", lw+1) + "┬" + strings.Repeat("─", m.width-lw-2)))
+
+	left := m.listLines(lw)
+	right := m.detailLines(dw)
+	m.scroll = min(m.scroll, max(len(right)-m.bodyH(), 0))
+	for i := range m.bodyH() {
+		l := ""
+		if j := m.offset + i; j < len(left) {
+			l = left[j]
+		}
+		r := ""
+		if j := m.scroll + i; j < len(right) {
+			r = right[j]
+		}
+		l = ansi.Truncate(l, lw, "…")
+		line(l + strings.Repeat(" ", max(lw-lipgloss.Width(l), 0)) + burnRule.Render(" │ ") + r)
 	}
-	m.scroll()
+
+	line(burnRule.Render(strings.Repeat("─", lw+1) + "┴" + strings.Repeat("─", m.width-lw-2)))
+	state := psDim.Render(m.since.String())
+	switch {
+	case m.loading:
+		state += "  " + burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + psDim.Render(" refreshing "+m.reading())
+	case !m.at.IsZero():
+		state += psDim.Render(" · as of " + m.at.Local().Format("15:04"))
+	}
+	if m.status != "" {
+		state += "  " + burnWarn.Render(m.status)
+	}
+	line(" " + state)
+	b.WriteString(ansi.Truncate(psDim.Render(" ↑↓ select · ←→ agent · pgup/pgdn scroll the detail · +/- span · r refresh · q quit"), m.width, "…"))
+	return b.String()
 }
 
-// burnCard is an agent's summary on one line: its limit, its pace now and
-// when the limit runs out.
-func burnCard(a *usage.Analysis) string {
-	line := agentHead(a.Agent) + "  "
+// renderLoading says what the first load is doing: it can take a while.
+func (m *burnModel) renderLoading() string {
+	lines := []string{
+		burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + " " + psText.Render("Reading "+m.reading()) +
+			psDim.Render(fmt.Sprintf("  %ds", int(time.Since(m.started).Seconds()))),
+		"",
+		psDim.Render("The first run reads the past week of transcripts, which can take a minute;"),
+		psDim.Render("later runs read only what was added."),
+	}
+	if !m.loading {
+		lines = []string{psDim.Render("no agent reports usage on this machine")}
+	}
+	var b strings.Builder
+	b.WriteString(burnTitle.Render("ainspect burn") + psDim.Render("  "+m.since.String()) + "\n")
+	top := max((m.height-2-len(lines))/2, 0)
+	for i := range m.height - 2 {
+		l := ""
+		if j := i - top; j >= 0 && j < len(lines) {
+			l = strings.Repeat(" ", max((m.width-lipgloss.Width(lines[j]))/2, 0)) + lines[j]
+		}
+		b.WriteString(ansi.Truncate(l, m.width, "…") + "\n")
+	}
+	b.WriteString(psDim.Render(" q quit"))
+	return b.String()
+}
+
+// limitSummary is an agent's limit at a glance: how much is used, its
+// pace now and when it runs out.
+func limitSummary(a *usage.Analysis) string {
+	var line string
 	if mt := a.Meter; mt != nil {
-		line += psDim.Render(mt.Name+" ") + limitBar(mt.UsedPct, 16) + " " + theme.Grad(mt.UsedPct/100).Render(format.Pct(mt.UsedPct)) + "   "
+		line = psDim.Render(mt.Name+" ") + limitBar(mt.UsedPct, 20) + " " + theme.Grad(mt.UsedPct/100).Render(format.Pct(mt.UsedPct)) + psDim.Render(" · ")
 	}
 	line += paceStyle(a, a.Pace).Render(rateOf(a, a.Pace)) + psDim.Render(" now")
 	if mt := a.Meter; mt != nil && !mt.ResetsAt.IsZero() {
@@ -547,15 +481,184 @@ func burnCard(a *usage.Analysis) string {
 	return line
 }
 
+// listLines draws the list w wide: each chat's name, its share of the
+// span's burn as a bar and a number.
+func (m *burnModel) listLines(w int) []string {
+	a := m.cur()
+	out := make([]string, 0, len(m.items))
+	// Bars are to the scale of the biggest chat, so the ranking shows.
+	top := 0.0
+	for _, it := range m.items {
+		if it.f != nil && a.Total > 0 {
+			top = max(top, it.f.Total/a.Total)
+		}
+	}
+	for i, it := range m.items {
+		if it.label != "" {
+			out = append(out, " "+burnSection.Render(it.label))
+			continue
+		}
+		name, share := "All of "+a.Agent, 1.0
+		if it.f != nil {
+			name = familyName(it.f, m.names)
+			share = 0
+			if a.Total > 0 {
+				share = it.f.Total / a.Total
+			}
+		}
+		pct := fmt.Sprintf("%4.0f%%", 100*share)
+		const barW = 8
+		nameW := w - barW - len(pct) - 4
+		cell := fmt.Sprintf("%-*s", nameW, truncate(name, nameW))
+		bars := ""
+		if it.f != nil && top > 0 {
+			n := min(max(int(share/top*barW+0.5), 0), barW)
+			bars = shareStyle(share).Render(strings.Repeat("▬", n)) + strings.Repeat(" ", barW-n)
+		}
+		if it.f == nil {
+			cell = burnTitle.Render(cell)
+			bars = strings.Repeat(" ", barW)
+			pct = strings.Repeat(" ", len(pct))
+		} else {
+			cell = psText.Render(cell)
+			pct = shareStyle(share).Render(pct)
+		}
+		row := " " + cell + " " + bars + pct + " "
+		if i == m.sel {
+			row = burnCursor.Render("▌") + burnSelBg.Render(ansi.Strip(row[1:]))
+			if it.f == nil {
+				row = burnCursor.Render("▌") + burnSelBg.Bold(true).Render(ansi.Strip(" "+cell+" "))
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// detailLines tell the story of the selection, w wide.
+func (m *burnModel) detailLines(w int) []string {
+	a := m.cur()
+	if a == nil {
+		return nil
+	}
+	if m.sel < len(m.items) && m.items[m.sel].f != nil {
+		return m.chatLines(a, m.items[m.sel].f, w)
+	}
+	return m.agentLines(a, w)
+}
+
+// wrap fits text to w cells, indenting the lines after the first.
+func wrap(text string, w int, indent string) []string {
+	ls := strings.Split(lipgloss.NewStyle().Width(max(w-len(indent), 10)).Render(text), "\n")
+	for i := range ls {
+		ls[i] = strings.TrimRight(ls[i], " ")
+		if i > 0 {
+			ls[i] = indent + ls[i]
+		}
+	}
+	return ls
+}
+
+// agentLines: the agent's pace, what to do about it, where its burn goes
+// and what changed.
+func (m *burnModel) agentLines(a *usage.Analysis, w int) []string {
+	var out []string
+	add := func(ls ...string) { out = append(out, ls...) }
+	sparkW := min(max(w-34, 12), 56)
+
+	add(burnSection.Render("PACE"))
+	add(paceLines(a, sparkW)...)
+	if a.Total <= 0 {
+		return append(out, "", psDim.Render("no usage in the "+span(a.Span)))
+	}
+
+	if len(a.Hints) > 0 {
+		// The agent's own first, then each chat's, under its name.
+		add("", burnSection.Render("WHAT TO DO"))
+		for _, h := range a.Hints {
+			if h.Key == "" {
+				add(wrap(burnWarn.Render("! ")+psText.Render(h.Text), w, "  ")...)
+			}
+		}
+		last := ""
+		for _, h := range a.Hints {
+			if h.Key == "" {
+				continue
+			}
+			if h.Key != last {
+				name := shortID(h.Key)
+				for _, f := range a.Families {
+					if f.Key == h.Key {
+						name = familyName(f, m.names)
+					}
+				}
+				add(burnWarn.Render("! ") + burnTitle.Render(truncate(name, w-4)))
+				last = h.Key
+			}
+			add(wrap(psDim.Render("  · ")+psText.Render(hintBody(h)), w, "    ")...)
+		}
+	}
+
+	add("", burnSection.Render("WHERE IT GOES")+psDim.Render(fmt.Sprintf("  %s steps in the %s, by share of the burn", format.Count(a.Steps), span(a.Span))))
+	for _, mt := range metrics(a) {
+		l := psText.Render(fmt.Sprintf("%-20s", mt.label)) + bar(mt.share, 16) + shareStyle(mt.share).Render(fmt.Sprintf("%5.0f%%", 100*mt.share))
+		if mt.of != nil {
+			if cs := behind(a, mt); len(cs) > 0 {
+				l += psDim.Render(fmt.Sprintf("  most in %s (%.0f%%)", truncate(familyName(cs[0].f, m.names), 28), 100*cs[0].share))
+			}
+		}
+		add(l)
+		add(psDim.Render("  " + truncate(mt.note, w-4)))
+	}
+	add(kindsLine(a))
+
+	if ls := changedLines(a, m.names, 36); len(ls) > 0 {
+		add("", burnSection.Render("WHAT CHANGED")+psDim.Render(" when the pace stepped, "+when(a.Change.At, a.At)))
+		for _, l := range ls {
+			add(l.line)
+		}
+	}
+	return out
+}
+
+// chatLines: one chat's pace, its steps and what they did, its agents and
+// what to do about it.
+func (m *burnModel) chatLines(a *usage.Analysis, f *usage.Family, w int) []string {
+	out := []string{burnTitle.Render(truncate(familyName(f, m.names), w)), psDim.Render(shortID(f.ID)+" · ") + goalText(f.Goal, a.At), ""}
+	out = append(out, wrap(familyPace(a, f), w, "")...)
+	if l := membersLine(a, f); l != "" {
+		out = append(out, l)
+	}
+	out = append(out, "")
+	sparkW := min(max(w-26, 12), 48)
+	for _, l := range familyLines(a, f, m.names, sparkW) {
+		if !strings.Contains(ansi.Strip(l), "› ") { // the hints come below, without the chat's name
+			out = append(out, l)
+		}
+	}
+	first := true
+	for _, h := range a.Hints {
+		if h.Key != f.Key {
+			continue
+		}
+		if first {
+			out = append(out, "", burnSection.Render("WHAT TO DO"))
+			first = false
+		}
+		out = append(out, wrap(burnWarn.Render("! ")+psText.Render(hintBody(h)), w, "  ")...)
+	}
+	return out
+}
+
+// hintBody is a hint about a chat without the chat's name.
+func hintBody(h usage.Hint) string {
+	return strings.TrimSpace(strings.Replace(h.Text, "%s", "", 1))
+}
+
 // limitBar draws how much of a limit is used.
 func limitBar(pct float64, w int) string {
 	n := int(min(max(pct, 0), 100) / 100 * float64(w))
 	return theme.Grad(pct/100).Render(strings.Repeat("█", n)) + psDim.Render(strings.Repeat("░", w-n))
-}
-
-// hintBody is a hint about a chat without the chat's name, shown under it.
-func hintBody(h usage.Hint) string {
-	return strings.TrimSpace(strings.Replace(h.Text, "%s", "", 1))
 }
 
 // urgency orders agents: a limit running out first, then a limit, then
@@ -578,14 +681,6 @@ func urgency(as []*usage.Analysis) {
 	})
 }
 
-// reading names what the load is reading now.
-func (m *burnModel) reading() string {
-	if s, _ := m.stage.Load().(string); s != "" {
-		return s + "…"
-	}
-	return "usage…"
-}
-
 // contributor is a chat's part in one line of where the burn goes.
 type contributor struct {
 	f     *usage.Family
@@ -606,87 +701,4 @@ func behind(a *usage.Analysis, mt metric) []contributor {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].share > out[j].share })
 	return out[:min(len(out), 12)]
-}
-
-func (m *burnModel) View() tea.View {
-	v := tea.NewView(m.render())
-	v.AltScreen = true
-	v.MouseMode = tea.MouseModeCellMotion
-	return v
-}
-
-var (
-	burnTitle  = lipgloss.NewStyle().Foreground(theme.Title).Bold(true)
-	burnCursor = lipgloss.NewStyle().Foreground(theme.Accent).Bold(true)
-)
-
-func (m *burnModel) render() string {
-	var b strings.Builder
-	title := burnTitle.Render("ainspect burn") + psDim.Render("  "+m.since.String())
-	switch {
-	case m.loading && m.as == nil:
-	case m.loading:
-		title += "  " + burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + psDim.Render(" refreshing "+m.reading())
-	case !m.at.IsZero():
-		title += psDim.Render(" · as of " + m.at.Local().Format("15:04:05"))
-	}
-	b.WriteString(ansi.Truncate(title, m.width, "…") + "\n")
-
-	page := m.page()
-	if m.loading && m.as == nil {
-		// The first load can take a while: say what it is doing.
-		lines := []string{
-			burnCursor.Render(spinFrames[m.frame%len(spinFrames)]) + " " + psText.Render("Reading "+m.reading()) +
-				psDim.Render(fmt.Sprintf("  %ds", int(time.Since(m.started).Seconds()))),
-			"",
-			psDim.Render("The first run reads the past week of transcripts, which can take a minute;"),
-			psDim.Render("later runs read only what was added."),
-		}
-		top := max((page-len(lines))/2, 0)
-		for i := range page {
-			l := ""
-			if j := i - top; j >= 0 && j < len(lines) {
-				l = lines[j]
-				l = strings.Repeat(" ", max((m.width-lipgloss.Width(l))/2, 0)) + l
-			}
-			b.WriteString(ansi.Truncate(l, m.width, "…") + "\n")
-		}
-		b.WriteString("\n" + ansi.Truncate(psDim.Render(" q quit"), m.width, "…"))
-		return b.String()
-	}
-	for i := m.offset; i < m.offset+page; i++ {
-		if i >= len(m.rows) {
-			b.WriteString("\n")
-			continue
-		}
-		r := m.rows[i]
-		mark := "  "
-		if r.fold {
-			mark = psDim.Render("▸ ")
-			if m.isOpen(r.id) {
-				mark = psDim.Render("▾ ")
-			}
-		} else if r.jump != "" {
-			mark = psDim.Render("→ ")
-		}
-		cursor := " "
-		if i == m.sel {
-			cursor = burnCursor.Render("▌")
-		}
-		line := cursor + strings.Repeat("  ", r.depth) + mark + r.text
-		b.WriteString(ansi.Truncate(line, m.width, "…") + "\n")
-	}
-	if !m.loading && len(m.as) == 0 && m.status == "" {
-		m.status = "no agent reports usage on this machine"
-	}
-	note := ""
-	if r := m.cur(); r != nil && r.note != "" {
-		note = psText.Render(r.note)
-	}
-	if m.status != "" {
-		note = burnWarn.Render(m.status)
-	}
-	b.WriteString(ansi.Truncate(" "+note, m.width, "…") + "\n")
-	b.WriteString(ansi.Truncate(psDim.Render(" ↑↓ move · enter open/shut, or go to the chat · ←→ fold · o all chats · +/- span · r refresh · q quit"), m.width, "…"))
-	return b.String()
 }
