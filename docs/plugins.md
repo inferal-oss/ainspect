@@ -43,6 +43,8 @@ call fails. `AINSPECT_PROTOCOL` is set to the protocol version (currently `1`).
 | --- | --- | --- |
 | `describe` | once, when ainspect starts | 5 s |
 | `sessions` | every 2 s or so, in the background | 3 s |
+| `usage <since>` | every 10 s or so, if `describe` has `"usage": true` | 10 s |
+| `limits` | every 10 s or so, if `describe` has `"limits": true` | 10 s |
 
 A slow `sessions` call never stalls the display; ainspect keeps using the
 last answer until a new one arrives.
@@ -62,7 +64,9 @@ Static facts about your harness.
     { "exe": "example-server", "label": "example server" },
     { "path_contains": "/Example.app/", "kind": "app", "label": "Example.app" }
   ],
-  "resume": ["example", "--resume", "{id}"]
+  "resume": ["example", "--resume", "{id}"],
+  "usage": true,
+  "limits": true
 }
 ```
 
@@ -75,6 +79,7 @@ Static facts about your harness.
 | `session_env` | | Environment variables your harness sets, **to the session ID**, in every process it starts for a session. This is the most important field; see below. |
 | `hosts` | | Processes that serve several sessions at once. Match by executable name (`exe`) or a substring of its path (`path_contains`). `kind` is `host` (one process tree, the default) or `app` (a desktop app, all its processes grouped). |
 | `resume` | | The command that reopens an ended session, with `{id}` replaced by its ID. ainspect offers to run it in a new terminal tab, in the session's `cwd`. |
+| `usage`, `limits` | | Your plugin answers `usage` and `limits` (see below). |
 
 #### Why `session_env` matters
 
@@ -143,6 +148,60 @@ session `pid` and nothing matching `hosts`. While some are, a leftover
 can't be told from a command that merely detached, so nothing is marked.
 If your harness knows better (it keeps a registry of live sessions, say),
 keep returning the session with `"ended": true` while its processes remain.
+
+### `usage` and `limits`
+
+Optional. With them, your sessions show up in `ainspect usage`, `ainspect
+burn` and the live view's LIMIT/H and CONTEXT 3H columns. `usage` gets an RFC 3339 time as its
+second argument and returns the token usage since then. Entries may be per
+request or summed (per session, model and minute, say). Keep it cheap: it
+is asked often, for up to a week back.
+
+```json
+{
+  "usage": [
+    {"session": "s1", "time": "2026-12-12T18:00:00Z", "model": "example-large",
+     "input": 1200, "cache_write": 0, "cache_read": 48000, "output": 900,
+     "context": 49200, "context_window": 200000}
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `session` | The session ID. Count a subagent's usage to the session that spawned it. |
+| `input` | Input tokens, **excluding** cached ones. |
+| `cache_write`, `cache_read` | Cached input tokens written and read. |
+| `output` | Output tokens, reasoning included. |
+| `cost` | Optional: your own weight for the entry. Without it, ainspect weighs tokens by model list prices; only the ratios matter. |
+| `context`, `context_window` | Optional: tokens in the session's context at this request, and the model's limit. |
+| `parent` | Optional: the session that spawned this one, for a subagent. `ainspect burn` counts it toward that session's family. |
+| `steps` | Optional: how many requests to the model the entry covers (one when left out). |
+| `kind` | Optional: what the steps did, by the tools they called: `run`, `edit`, `read` (only looked), `agents`, `wait` (only slept or polled) or `reply` (no tool). `ainspect burn` uses it to show where the burn goes. |
+| `repeats` | Optional: how many of the steps repeated a call the session made shortly before. |
+
+`limits` returns the account's limits as your provider states them. Report
+whichever you have; ainspect measures sessions against the weekly one, or
+the longest it finds.
+
+```json
+{
+  "limits": [
+    {"name": "weekly", "window_seconds": 604800, "resets_at": "2026-12-18T16:00:00Z", "used_pct": 62},
+    {"name": "weekly large", "window_seconds": 604800, "resets_at": "2026-12-18T16:00:00Z", "used_pct": 40, "model": "large"}
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Shown as is: `weekly`, `5h`, … |
+| `window_seconds` | How often the limit refills. Without it the limit is shown but not split by session. |
+| `resets_at` | When the current window ends. |
+| `used_pct` | How much of it is used, 0 to 100. |
+| `model` | The limit counts only models whose name contains this. |
+| `external` | The limit is spent outside your sessions (other apps): shown, not split by session. |
+| `account` | Optional: harnesses reporting the same account share limits. |
 
 ### Transcript format
 

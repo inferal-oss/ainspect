@@ -125,6 +125,103 @@ type Resumer interface {
 	ResumeCommand(id string) []string
 }
 
+// UsageReporter is implemented by harnesses that know what their sessions
+// consumed. The monitor weighs, attributes and calibrates it against the
+// harness's limits; the harness only reports.
+type UsageReporter interface {
+	// Usage returns consumption since the given time. Events may be
+	// aggregated (one per session, model and minute, say).
+	Usage(ctx context.Context, since time.Time) []UsageEvent
+}
+
+// UsageEvent is consumption by one session at one time: one step (a
+// request to the model), or several summed. Input excludes cached input;
+// CacheWrite and CacheRead count it.
+type UsageEvent struct {
+	Session string // session ID
+	// Parent is the session that spawned this one, for subagents; the
+	// monitor sums usage up each family.
+	Parent                               string
+	Time                                 time.Time
+	Model                                string
+	Input, CacheWrite, CacheRead, Output int64
+	// Cost is the harness's own weight for the event, when it knows one.
+	// Without it, usage is weighed by model list prices.
+	Cost float64
+	// Context is how many tokens the session's context held at the
+	// event's request, and ContextWindow the model's limit (zero when
+	// unknown).
+	Context, ContextWindow int64
+
+	// Steps is how many requests the event covers (one when zero), Kind
+	// what they did (Step* constants; empty when unknown), and Repeats how
+	// many repeated an action the session took shortly before.
+	Steps   int64
+	Kind    string
+	Repeats int64
+	// ContextTotal sums Context over the steps, for their average, and
+	// Large marks steps whose context exceeded usage.LargeContext. The
+	// monitor sets both when it aggregates; harnesses leave them zero.
+	ContextTotal int64
+	Large        bool
+}
+
+// Step kinds: what a request to the model did, by the tools it called.
+const (
+	StepRun    = "run"    // ran a command other than below
+	StepEdit   = "edit"   // changed files
+	StepRead   = "read"   // only looked: read, searched, listed
+	StepAgents = "agents" // spawned or messaged agents
+	StepWait   = "wait"   // only waited: slept, polled a process or agent
+	StepReply  = "reply"  // called no tool: answered or thought
+)
+
+// Goal is an autonomous objective a session pursues (Codex goals).
+type Goal struct {
+	Status    string // "active", "paused", "blocked", "complete", …
+	Budget    int64  // token budget; zero for none
+	Used      int64  // tokens used toward it
+	Running   time.Duration
+	UpdatedAt time.Time
+}
+
+// GoalReporter is implemented by harnesses whose sessions pursue goals.
+type GoalReporter interface {
+	// Goals returns the goals by session ID.
+	Goals(ctx context.Context) map[string]Goal
+}
+
+// LimitReporter is implemented by harnesses that know their account's
+// usage limits.
+type LimitReporter interface {
+	// Limits reports the limits as the provider states them. err explains
+	// why they are unavailable (not enabled, credentials expired, …).
+	Limits(ctx context.Context) ([]Limit, error)
+}
+
+// Limit is one usage limit: a share of a budget that refills every Window.
+type Limit struct {
+	Account string // limits are per account; harnesses on one account share them
+	Name    string // "weekly", "5h", "weekly opus", …
+	// Window is the limit's period; zero when unknown, which leaves the
+	// limit shown but not split by session.
+	Window   time.Duration
+	ResetsAt time.Time
+	// Model restricts the limit to models whose name contains it ("opus");
+	// empty counts every model.
+	Model string
+	// External marks a limit consumed outside the harness's sessions
+	// (other apps): shown, never split by session.
+	External bool
+	Points   []LimitPoint // used share over time, oldest first; at least one
+}
+
+// LimitPoint is a limit's used share at a moment.
+type LimitPoint struct {
+	Time    time.Time
+	UsedPct float64 // 0–100
+}
+
 // Transcript points at a session's log.
 type Transcript struct {
 	Path   string

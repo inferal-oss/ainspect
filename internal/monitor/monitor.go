@@ -98,6 +98,19 @@ type Group struct {
 	Ended  bool
 	Resume []string `json:",omitempty"`
 
+	// LimitUsed and LimitRate are the chat's take of its agent's primary
+	// usage limit: percent of it this window, and percent per hour over the
+	// last hour. The sampler leaves them zero; whoever has a usage report
+	// fills them in.
+	LimitUsed float64 `json:",omitempty"`
+	LimitRate float64 `json:",omitempty"`
+	// Context is the tokens in the chat's context at its latest request,
+	// and ContextWindow its model's limit (zero when unknown), filled in
+	// the same way.
+	Context        int64   `json:",omitempty"`
+	ContextWindow  int64   `json:",omitempty"`
+	ContextHistory []int64 `json:",omitempty"` // per minute, oldest first
+
 	CPUPct                float64
 	Mem                   uint64
 	Threads               int
@@ -151,7 +164,7 @@ func (s *Snapshot) NumProcs() int {
 }
 
 // SortKeys lists the accepted sort keys, in TUI cycling order.
-var SortKeys = []string{"cpu", "mem", "disk", "net", "procs", "recent", "state"}
+var SortKeys = []string{"cpu", "mem", "disk", "net", "procs", "recent", "state", "limit", "context"}
 
 type prevSample struct {
 	usage  proc.Usage

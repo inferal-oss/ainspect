@@ -15,8 +15,10 @@ import (
 	"github.com/inferal-oss/ainspect/internal/arm"
 	"github.com/inferal-oss/ainspect/internal/control"
 	"github.com/inferal-oss/ainspect/internal/guardian"
+	"github.com/inferal-oss/ainspect/internal/harness/all"
 	"github.com/inferal-oss/ainspect/internal/jump"
 	"github.com/inferal-oss/ainspect/internal/monitor"
+	"github.com/inferal-oss/ainspect/internal/usage"
 )
 
 // Options configure the top view.
@@ -84,6 +86,15 @@ type model struct {
 	// counts those hidden otherwise.
 	showEnded   bool
 	hiddenEnded int
+
+	// Usage limits and context size, read every usageEvery in the
+	// background; showLimit and showContext toggle their columns.
+	tracker     *usage.Tracker
+	usage       *usage.Report
+	families    map[string]*usage.Family // the last day's burn, by chat key
+	usageBusy   bool
+	showLimit   bool
+	showContext bool
 	endedSeen   map[string]bool
 	pins        map[pinKey]bool
 	prompt      *prompt // a one-line question in the footer (Linux CPU list)
@@ -141,6 +152,7 @@ func Run(ctx context.Context, opts Options) error {
 		sampler: monitor.NewSampler(),
 		opts:    opts,
 		history: map[string][]float64{},
+		tracker: usage.NewTracker(all.Default()),
 		guard:   guardian.New(guardian.DefaultPolicy(), guardian.System{}, guardian.OpenLog(guardian.DefaultLogPath())),
 	}
 	m.byProject = opts.Projects
@@ -214,7 +226,7 @@ func (m *model) toggleARM() tea.Cmd {
 	return nil
 }
 
-func (m *model) Init() tea.Cmd { return m.sample() }
+func (m *model) Init() tea.Cmd { return tea.Batch(m.sample(), m.refreshUsage()) }
 
 func (m *model) sample() tea.Cmd {
 	m.sampling = true
@@ -249,7 +261,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.snap != nil {
 			m.ingest(msg.snap)
 		}
+		if m.usageDue() {
+			return m, tea.Batch(m.tick(), m.refreshUsage())
+		}
 		return m, m.tick()
+
+	case usageMsg:
+		m.usageBusy = false
+		m.usage = msg.r
+		m.families = map[string]*usage.Family{}
+		for _, agent := range msg.r.Agents() {
+			for _, f := range msg.r.Analyze(agent, 24*time.Hour).Families {
+				m.families[f.Key] = f
+			}
+		}
+		m.refreshView()
+		return m, nil
 
 	case tickMsg:
 		if m.paused || m.sampling {
@@ -463,6 +490,16 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.notify(msgInfo, "Showing ended chats with nothing left running", "they stay listed for "+monitor.Linger.String()+" · e to hide")
 		} else {
 			m.notify(msgInfo, "Hiding ended chats with nothing left running", "e to show")
+		}
+	case "u":
+		m.showLimit = !m.showLimit
+		if m.showLimit {
+			m.notify(msgInfo, "Limit column", "LIMIT/H: the chat's percent of its agent's weekly limit per hour, over the last hour · u to hide")
+		}
+	case "w":
+		m.showContext = !m.showContext
+		if m.showContext {
+			m.notify(msgInfo, "Context column", "CONTEXT 3H: the chat's context size per minute, against its window where known · w to hide")
 		}
 	case "t":
 		m.tree = !m.tree
@@ -747,6 +784,7 @@ func (m *model) refreshView() {
 	if m.snap == nil {
 		return
 	}
+	m.applyUsage()
 	m.groups = m.groups[:0]
 	m.hiddenEnded = 0
 	f := strings.ToLower(m.filter)

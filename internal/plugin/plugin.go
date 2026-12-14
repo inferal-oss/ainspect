@@ -7,6 +7,8 @@
 //
 //	describe   static facts about the harness (once, at startup)
 //	sessions   the harness's live sessions (polled every few seconds)
+//	usage      token usage per session since a time (optional)
+//	limits     the account's usage limits (optional)
 //
 // See docs/plugins.md for the protocol.
 package plugin
@@ -48,6 +50,40 @@ type Description struct {
 	// Resume reopens an ended session in a terminal; "{id}" in any
 	// argument is replaced by the session ID.
 	Resume []string `json:"resume"`
+	// Usage and Limits declare that the plugin answers "usage" and
+	// "limits".
+	Usage  bool `json:"usage"`
+	Limits bool `json:"limits"`
+}
+
+// UsageEvent is one entry of "usage": a session's consumption at a time,
+// possibly summed over a stretch (a minute, a turn).
+type UsageEvent struct {
+	Session       string    `json:"session"`
+	Time          time.Time `json:"time"`
+	Model         string    `json:"model"`
+	Input         int64     `json:"input"` // excluding cached input
+	CacheWrite    int64     `json:"cache_write"`
+	CacheRead     int64     `json:"cache_read"`
+	Output        int64     `json:"output"`
+	Cost          float64   `json:"cost"`           // optional: the harness's own weight
+	Context       int64     `json:"context"`        // optional: tokens in context at this request
+	ContextWindow int64     `json:"context_window"` // optional: the model's limit
+	Parent        string    `json:"parent"`         // optional: the session that spawned this one
+	Steps         int64     `json:"steps"`          // optional: requests covered (one when zero)
+	Kind          string    `json:"kind"`           // optional: run, edit, read, agents, wait or reply
+	Repeats       int64     `json:"repeats"`        // optional: steps repeating a recent call
+}
+
+// Limit is one entry of "limits".
+type Limit struct {
+	Account  string    `json:"account"`
+	Name     string    `json:"name"`
+	Window   int64     `json:"window_seconds"` // 0 when the limit has no fixed window
+	ResetsAt time.Time `json:"resets_at"`
+	Model    string    `json:"model"`    // counts only models containing this
+	External bool      `json:"external"` // consumed outside the plugin's sessions
+	UsedPct  float64   `json:"used_pct"`
 }
 
 // HostMatch recognises a harness's shared process by executable.
@@ -223,10 +259,10 @@ func (p *Plugin) Sessions(ctx context.Context, maxAge time.Duration) ([]Session,
 	return p.sessions, p.sessErr
 }
 
-func (p *Plugin) run(ctx context.Context, arg string, timeout time.Duration, v any) error {
+func (p *Plugin) run(ctx context.Context, arg string, timeout time.Duration, v any, extra ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, p.Path, arg)
+	cmd := exec.CommandContext(ctx, p.Path, append([]string{arg}, extra...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.Env = append(os.Environ(), fmt.Sprintf("AINSPECT_PROTOCOL=%d", Protocol))
