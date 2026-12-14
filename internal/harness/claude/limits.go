@@ -76,7 +76,7 @@ func (h *Harness) Limits(ctx context.Context) ([]harness.Limit, error) {
 
 func (l *limits) fetch(ctx context.Context) error {
 	if l.token.AccessToken == "" || time.Now().UnixMilli() >= l.token.ExpiresAt {
-		keychain := !l.noKeychain && time.Since(l.keychainAt) >= keychainEvery
+		keychain := defaultDir(l.dir) && !l.noKeychain && time.Since(l.keychainAt) >= keychainEvery
 		if keychain {
 			l.keychainAt = time.Now()
 		}
@@ -202,6 +202,8 @@ func readToken(ctx context.Context, dir string, keychain bool, noKeychain *bool)
 	var errs []error
 	switch {
 	case runtime.GOOS != "darwin" || keychain:
+	case !defaultDir(dir):
+		errs = append(errs, errors.New("with CLAUDE_CONFIG_DIR the keychain's sign-in may be another account's, so it is not read"))
 	case *noKeychain:
 		errs = append(errs, errors.New("the keychain refused it; ainspect asks again when restarted"))
 	default:
@@ -227,4 +229,13 @@ func readToken(ctx context.Context, dir string, keychain bool, noKeychain *bool)
 		return *c.OAuth, nil
 	}
 	return oauthToken{}, fmt.Errorf("Claude Code's sign-in: %w", errors.Join(errs...))
+}
+
+// defaultDir reports whether dir is Claude Code's default configuration
+// directory, whose sign-in the keychain holds. Another one (with
+// CLAUDE_CONFIG_DIR) may be another account's, and is not read from the
+// keychain.
+func defaultDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	return err == nil && filepath.Clean(dir) == filepath.Join(home, ".claude")
 }

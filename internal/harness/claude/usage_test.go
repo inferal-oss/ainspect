@@ -120,3 +120,14 @@ func TestParseLimits(t *testing.T) {
 		t.Error("empty answer: want error")
 	}
 }
+
+func TestDefaultDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if !defaultDir(home + "/.claude/") {
+		t.Error("~/.claude/ not the default")
+	}
+	if defaultDir(home + "/work-claude") {
+		t.Error("another directory taken for the default: its keychain sign-in may be another account's")
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/inferal-oss/ainspect/internal/harness"
 )
 
 func TestParseUsage(t *testing.T) {
@@ -52,3 +54,23 @@ func TestCodexLimitNames(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// A forked thread replays its parent's history, tool calls included,
+// before its own first turn: those calls are not the thread's first step.
+func TestParseUsageSkipsAForkReplay(t *testing.T) {
+	var state string
+	call := func(cmd string) []byte {
+		return []byte(`{"timestamp":"2026-12-13T10:00:00Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"` + cmd + `\"}"}}`)
+	}
+	turn := []byte(`{"timestamp":"2026-12-13T10:00:01Z","type":"turn_context","payload":{"model":"gpt-6"}}`)
+	count := []byte(`{"timestamp":"2026-12-13T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{` +
+		`"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10},` +
+		`"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10}}}}`)
+	for _, l := range [][]byte{call("sleep 30"), call("sleep 30"), turn} {
+		parseUsage(l, &state)
+	}
+	// The thread's own first step called no tool: a reply, not a wait.
+	if e, _ := parseUsage(count, &state); e == nil || e.Kind != harness.StepReply {
+		t.Fatalf("first step %+v, want a reply", e)
+	}
+}

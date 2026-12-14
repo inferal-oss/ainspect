@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,7 +23,11 @@ const usageVersion = 4
 // records its token usage, model and tool calls.
 func newUsage(dir string) *usage.Follower {
 	projects := filepath.Join(dir, "projects")
-	return usage.NewFollower("claude", usageVersion,
+	name := "claude"
+	if !defaultDir(dir) { // another configuration directory keeps its own cache
+		name = fmt.Sprintf("claude-%08x", crc32.ChecksumIEEE([]byte(filepath.Clean(dir))))
+	}
+	return usage.NewFollower(name, usageVersion,
 		usage.Source{Patterns: []string{filepath.Join(projects, "*", "*.jsonl")}, Session: sessionOf, Parse: parseUsage, Pending: pendingUsage},
 		usage.Source{Patterns: []string{filepath.Join(projects, "*", "*", "subagents", "*.jsonl")},
 			Session: subagentOf, Parent: parentOf, Parse: parseUsage, Pending: pendingUsage})

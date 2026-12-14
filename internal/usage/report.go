@@ -290,8 +290,16 @@ func meter(agent string, lim harness.Limit, cost func(model string, from, to tim
 	if !windowed || lim.External {
 		return m
 	}
-	if c := cost(lim.Model, lim.ResetsAt.Add(-lim.Window), last.Time); c > 0 && last.UsedPct > 0 {
+	start := lim.ResetsAt.Add(-lim.Window)
+	if c := cost(lim.Model, start, last.Time); c > 0 && last.UsedPct > 0 {
 		m.PctPerDollar = last.UsedPct / c
+	}
+	// A window that has barely begun calibrates on a few cents: what a
+	// dollar takes is the account's, so the last window says it better.
+	if last.UsedPct < calibrateMin {
+		if prev := prevPctPerDollar(lim, start, cost); prev > 0 {
+			m.PctPerDollar = prev
+		}
 	}
 	rolled := false
 	for !m.ResetsAt.After(now) {
@@ -316,6 +324,35 @@ func meter(agent string, lim harness.Limit, cost func(model string, from, to tim
 		}
 	}
 	return m
+}
+
+// calibrateMin is the share of a limit used before its window calibrates
+// on its own usage.
+const calibrateMin = 3.0
+
+// prevPctPerDollar calibrates on the window before the one starting at
+// start: the rise of its readings up to its end, over the usage in
+// between. Windows don't always last their length (a limit can be reset
+// early), so the rise is taken back to the window's last drop. It is 0
+// without enough of a rise to go on.
+func prevPctPerDollar(lim harness.Limit, start time.Time, cost func(model string, from, to time.Time) float64) float64 {
+	ps := lim.Points
+	j := sort.Search(len(ps), func(i int) bool { return !ps[i].Time.Before(start) }) - 1
+	if j < 1 {
+		return 0
+	}
+	i := j
+	for i > 0 && !ps[i-1].Time.Before(start.Add(-lim.Window)) && ps[i-1].UsedPct <= ps[i].UsedPct {
+		i--
+	}
+	rise := ps[j].UsedPct - ps[i].UsedPct
+	if rise < calibrateMin {
+		return 0
+	}
+	if c := cost(lim.Model, ps[i].Time, ps[j].Time); c > 0 {
+		return rise / c
+	}
+	return 0
 }
 
 func matchModel(want, model string) bool {

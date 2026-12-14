@@ -14,7 +14,7 @@ import (
 )
 
 // usageVersion invalidates the usage cache when parseUsage changes.
-const usageVersion = 3
+const usageVersion = 4
 
 // newUsage follows the rollout files. Codex records token counts and the
 // account's rate limits as it goes, so both come from them, offline.
@@ -133,6 +133,11 @@ func parseUsage(line []byte, state *string) (*harness.UsageEvent, []harness.Limi
 		if l.Payload.Model != "" {
 			st.Model = l.Payload.Model
 		}
+		// A turn starts: calls not yet counted belong to no step of this
+		// thread. A forked thread replays its parent's history, calls
+		// included, before its own first turn; an interrupted turn may
+		// end before its count.
+		st.Kinds, st.Sigs = nil, nil
 		return nil, nil
 	case l.Type == "response_item":
 		switch l.Payload.Type {

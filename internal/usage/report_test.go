@@ -153,3 +153,31 @@ func TestAnalyzeWithoutASpan(t *testing.T) {
 		}
 	}
 }
+
+// A window that has barely begun keeps the last window's calibration: a
+// reading of 1% over a few cents says little about what a dollar takes.
+func TestReportCalibratesAFreshWindowOnTheLastOne(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-time.Hour) // the window began an hour ago
+	sonnet := func(at time.Time, out int64) harness.UsageEvent {
+		return harness.UsageEvent{Session: "a", Time: at, Model: "sonnet", Output: out} // $15 a million
+	}
+	evs := []harness.UsageEvent{
+		sonnet(start.Add(-40*time.Hour), 1_000_000), // the last window: 30% over $30
+		sonnet(start.Add(-10*time.Hour), 1_000_000),
+		sonnet(start.Add(10*time.Minute), 10_000), // this one: 1% over $0.15
+	}
+	lim := harness.Limit{Name: "weekly", Window: Weekly, ResetsAt: start.Add(Weekly), Points: []harness.LimitPoint{
+		{Time: start.Add(-48 * time.Hour), UsedPct: 10}, {Time: start.Add(-time.Hour), UsedPct: 40},
+		{Time: now.Add(-10 * time.Minute), UsedPct: 1}}}
+	m := Build("x", evs, []harness.Limit{lim}, now).Primary("x")
+	if m == nil || !near(m.PctPerDollar, 1) {
+		t.Fatalf("per dollar %+v, want 1 (the last window's)", m)
+	}
+	// Once the window has enough of its own, it calibrates on that.
+	lim.Points[2].UsedPct = 5
+	evs[2].Output = 2_000_000 // $30: 5% over $30
+	if m = Build("x", evs, []harness.Limit{lim}, now).Primary("x"); m == nil || !near(m.PctPerDollar, 5.0/30) {
+		t.Fatalf("per dollar %+v, want %v", m, 5.0/30)
+	}
+}

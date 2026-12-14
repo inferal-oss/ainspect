@@ -153,6 +153,8 @@ reads usage, and with it the keychain, only while LIMIT/H, CONTEXT 3H or a
 limit or context sort is on. It reads the keychain at most once an hour,
 and never again until restarted if macOS was refused. `--agent codex` (or
 any other agent) keeps `usage` and `burn` from reading the others at all.
+With `CLAUDE_CONFIG_DIR` set, the keychain isn't read, since its sign-in may
+be another account's; only that directory's `.credentials.json` is.
 ainspect never renews the token. pi, omp and
 Qwen Code report usage but no limits, so their chats are compared by usage
 at list price (pi and omp record their own cost). The first run reads a week of
