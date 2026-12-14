@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -469,6 +470,27 @@ func (f *Follower) update(since time.Time) *Logs {
 
 // Usage returns the usage since the given time.
 func (f *Follower) Usage(since time.Time) []harness.UsageEvent { return f.update(since).Events(since) }
+
+// Paths lists what to watch for new usage: the files written to since
+// the given time and the directory where the patterns' wildcards start
+// (a new project, a new day). Not the directories in between: on macOS
+// watching a directory holds a file open for each of its entries, and a
+// project's holds every chat it ever had.
+func (f *Follower) Paths(since time.Time) []string {
+	var out []string
+	for _, s := range f.sources {
+		for _, pat := range s.Patterns {
+			base := pat
+			for strings.ContainsAny(base, "*?[") {
+				base = filepath.Dir(base)
+			}
+			out = append(out, base)
+		}
+		out = append(out, Recent(since, s.Patterns...)...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // Limits returns the limits the logs reported.
 func (f *Follower) Limits() []harness.Limit { return f.update(time.Now().Add(-Keep)).Limits() }

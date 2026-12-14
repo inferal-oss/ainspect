@@ -28,6 +28,9 @@ func (h *Harness) Usage(_ context.Context, since time.Time) []harness.UsageEvent
 	return h.usage.Usage(since)
 }
 
+// UsagePaths lists the logs to watch for new usage.
+func (h *Harness) UsagePaths() []string { return h.usage.Paths(time.Now().Add(-time.Hour)) }
+
 // SessionOf is the session ID in a session file's name:
 // <timestamp>_<id>.jsonl.
 func SessionOf(path string) string {
