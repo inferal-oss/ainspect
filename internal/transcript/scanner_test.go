@@ -265,3 +265,38 @@ func TestScannerCodexBoundaryLimit(t *testing.T) {
 		t.Fatalf("boundary limit: %+v err=%v", st, err)
 	}
 }
+
+func TestScannerCodexBoundaryStraddle(t *testing.T) {
+	// A marker cut by a chunk edge: the walk runs backwards, so the
+	// bytes completing it sit above the chunk just read. The offset
+	// starts at three chunks, with an older task_complete above that a
+	// lost straddle would fall back to.
+	const chunk = 64 << 10
+	prefix := `{"type":"event_msg","timestamp":"2026-12-14T16:00:00.000000000Z","payload":{"type":"`
+	suffix := `"}}` + "\n"
+	complete := prefix + "task_complete" + suffix
+	for _, k := range []int{0, 1, 5, 11, 12, 13, 20, 200} {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		// The started line's marker begins k bytes before the edge.
+		lineStart := 2*chunk - k - len(prefix)
+		var b strings.Builder
+		b.WriteString(complete)
+		b.WriteString(strings.Repeat("y", lineStart-len(complete)-1))
+		b.WriteString("\n")
+		b.WriteString(prefix + "task_started" + suffix)
+		pad := 3*chunk + 2048 - b.Len()
+		b.WriteString(strings.Repeat("z", pad-1))
+		b.WriteString("\n")
+		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := &Scanner{path: path, parse: parseCodex, open: map[string]time.Time{}, turnEvents: true}
+		s.offset = 3 * chunk
+		if err := s.seekBoundary(); err != nil {
+			t.Fatal(err)
+		}
+		if s.turn != "start" {
+			t.Fatalf("marker %d bytes before the edge: turn=%q", k, s.turn)
+		}
+	}
+}

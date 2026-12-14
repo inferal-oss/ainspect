@@ -211,9 +211,10 @@ func (s *Scanner) seekBoundary() error {
 		if _, err := f.ReadAt(buf[:n], pos); err != nil {
 			return err
 		}
-		// The carry holds the previous chunk's tail: a marker may
-		// straddle the chunk edge, and detection needs both halves.
-		region := append(append([]byte{}, carry...), buf[:n]...)
+		// The walk runs backwards, so the bytes completing a marker cut
+		// at this chunk's top edge sit above it: the carry holds the
+		// previous chunk's head, appended after the region.
+		region := append(append([]byte{}, buf[:n]...), carry...)
 		bound := len(region)
 		for {
 			idx := -1
@@ -225,7 +226,7 @@ func (s *Scanner) seekBoundary() error {
 			if idx < 0 {
 				break
 			}
-			line, start, err := readLine(f, pos-int64(len(carry))+int64(idx))
+			line, start, err := readLine(f, pos+int64(idx))
 			if err != nil {
 				return err
 			}
@@ -235,16 +236,13 @@ func (s *Scanner) seekBoundary() error {
 			}
 			// The marker sits inside some other line's text: search
 			// again below that line.
-			bound = int(start - (pos - int64(len(carry))))
+			bound = int(start - pos)
 			if bound < 0 {
 				bound = 0
 			}
 		}
-		if len(region) > 16 {
-			carry = region[len(region)-16:]
-		} else {
-			carry = region
-		}
+		// This chunk's head completes a marker cut at pos.
+		carry = append([]byte{}, buf[:min(n, 16)]...)
 	}
 	if scanned >= limit && s.last == "assistant" {
 		s.turn = "start"
